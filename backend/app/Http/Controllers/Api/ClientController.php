@@ -4,12 +4,15 @@ namespace App\Http\Controllers\Api;
 
 use App\Enums\ClientDocumentType;
 use App\Http\Controllers\Controller;
+use App\Models\ClientDocument;
 use App\Models\ClientProfile;
 use App\Services\ClientOnboardingService;
+use App\Services\IdentityDocumentService;
 use App\Support\Api;
 use App\Support\GeoFields;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * Onboarding du compte client (J19) : coordonnées + documents.
@@ -63,9 +66,11 @@ class ClientController extends Controller
 
     public function uploadDocument(Request $request): JsonResponse
     {
-        $request->validate([
+        $data = $request->validate([
             'type' => ['required', 'string', 'in:'.implode(',', ClientDocumentType::values())],
-            'document' => ['required', 'file', 'mimes:pdf,png,jpg,jpeg,webp', 'max:5120'],
+        ]);
+        $request->validate([
+            'document' => IdentityDocumentService::fileRules('client', (string) $data['type']),
         ]);
 
         $profile = $request->user()->clientProfile()->first();
@@ -80,13 +85,30 @@ class ClientController extends Controller
 
         $this->authorize('manageDocuments', $profile);
 
-        $document = $this->clientService->submitDocument($profile, $request->file('document'), $request->input('type'));
+        $document = $this->clientService->submitDocument($profile, $request->file('document'), $data['type']);
 
         return Api::created([
             'id' => $document->id,
             'type' => $document->type,
             'status' => $document->status,
         ]);
+    }
+
+    public function documents(Request $request): JsonResponse
+    {
+        $profile = $request->user()->clientProfile()->first();
+
+        if ($profile === null) {
+            return Api::error('Aucun profil client associé à ce compte.', 'client.not_onboarded', 404);
+        }
+
+        $this->authorize('view', $profile);
+
+        return Api::ok(
+            $this->clientService->getDocuments($profile)
+                ->map(fn (ClientDocument $document) => $this->clientService->documentPayload($document))
+                ->values(),
+        );
     }
 
     public function status(Request $request): JsonResponse
@@ -100,5 +122,24 @@ class ClientController extends Controller
         $this->authorize('view', $profile);
 
         return Api::ok($this->clientService->getStatus($profile));
+    }
+
+    /**
+     * Consultation d'une pièce via URL signée : le fichier reste sur le disque
+     * privé et l'accès est réservé au propriétaire du dossier.
+     */
+    public function downloadDocument(Request $request, ClientDocument $document)
+    {
+        $profile = $document->clientProfile;
+
+        if ($profile === null || $request->user()->id !== $profile->user_id) {
+            return Api::error('Accès refusé.', 'forbidden', 403);
+        }
+
+        if (! Storage::disk('private')->exists($document->file_path)) {
+            return Api::error('Document introuvable.', 'not_found', 404);
+        }
+
+        return Storage::disk('private')->response($document->file_path);
     }
 }

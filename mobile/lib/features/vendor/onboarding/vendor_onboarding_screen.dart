@@ -8,6 +8,7 @@ import '../../../core/errors/api_exception.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/models/category.dart';
 import '../../../shared/models/geo_reference.dart';
+import '../../../shared/models/place_selection.dart';
 import '../../../shared/models/vendor.dart';
 import '../../../shared/widgets/feedback_widgets.dart';
 import 'steps/documents_step.dart';
@@ -58,6 +59,7 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
   final _area = TextEditingController();
   final _adresse = TextEditingController();
   GeoReferenceSelection? _geo;
+  PlaceSelection? _place;
 
   // --- Étape 2 : documents ---
   final Set<String> _uploadedTypes = {};
@@ -122,13 +124,31 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
 
       _vendorCreated = true;
       _raisonSociale.text =
-          (vendor['legal_name'] as String?) ?? (vendor['business_name'] as String?) ?? '';
+          (vendor['legal_name'] as String?) ??
+          (vendor['business_name'] as String?) ??
+          '';
       _ifu.text = vendor['ifu'] as String? ?? '';
       _phone.text = vendor['phone'] as String? ?? '';
       _email.text = vendor['email'] as String? ?? '';
-      _city.text = vendor['city'] as String? ?? '';
-      _area.text = vendor['area'] as String? ?? '';
-      _adresse.text = vendor['address'] as String? ?? '';
+      // Le lieu structuré prime sur les champs libres (noms du référentiel).
+      final restoredPlace = vendor['place'] is Map
+          ? PlaceSelection.fromJson(
+              Map<String, dynamic>.from(vendor['place'] as Map),
+            )
+          : null;
+      if (restoredPlace != null && restoredPlace.hasReference) {
+        _place = restoredPlace;
+        _city.text = restoredPlace.displayLabel;
+        _area.text = '';
+        final complement = restoredPlace.adresseComplement?.trim() ?? '';
+        _adresse.text = complement.isNotEmpty
+            ? complement
+            : vendor['address'] as String? ?? '';
+      } else {
+        _city.text = vendor['city'] as String? ?? '';
+        _area.text = vendor['area'] as String? ?? '';
+        _adresse.text = vendor['address'] as String? ?? '';
+      }
       _shopName.text = vendor['business_name'] as String? ?? '';
       _description.text = vendor['description'] as String? ?? '';
       _categoryId = vendor['category_id'] as String?;
@@ -161,7 +181,10 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
         return;
       }
       setState(() {
-        _categories = [for (final c in categories) if (c.isActive) c];
+        _categories = [
+          for (final c in categories)
+            if (c.isActive) c,
+        ];
       });
     } on ApiException {
       // Le dropdown reste vide : la saisie reste possible au prochain essai.
@@ -216,14 +239,18 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
               ),
             ),
             ListTile(
-              leading: const Icon(Icons.photo_camera_outlined,
-                  color: AppColors.orange),
+              leading: const Icon(
+                Icons.photo_camera_outlined,
+                color: AppColors.orange,
+              ),
               title: Text(context.tr('Prendre une photo')),
               onTap: () => Navigator.pop(sheetContext, ImageSource.camera),
             ),
             ListTile(
-              leading: const Icon(Icons.photo_library_outlined,
-                  color: AppColors.orange),
+              leading: const Icon(
+                Icons.photo_library_outlined,
+                color: AppColors.orange,
+              ),
               title: Text(context.tr('Choisir dans la galerie')),
               onTap: () => Navigator.pop(sheetContext, ImageSource.gallery),
             ),
@@ -243,11 +270,18 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
       return custom(source);
     }
     try {
-      final file = await ImagePicker().pickImage(source: source, imageQuality: 85);
+      final file = await ImagePicker().pickImage(
+        source: source,
+        imageQuality: 85,
+      );
       return await file?.readAsBytes();
     } catch (_) {
       if (mounted) {
-        showToast(context, 'Impossible de charger l\u2019image.', isError: true);
+        showToast(
+          context,
+          'Impossible de charger l\u2019image.',
+          isError: true,
+        );
       }
       return null;
     }
@@ -362,6 +396,7 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
       area: _area.text.trim(),
       address: _adresse.text.trim(),
       geo: _geo,
+      place: _place?.copyWith(adresseComplement: _adresse.text.trim()),
     );
   }
 
@@ -376,6 +411,7 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
       area: _area.text.trim(),
       address: _adresse.text.trim(),
       geo: _geo,
+      place: _place?.copyWith(adresseComplement: _adresse.text.trim()),
     );
   }
 
@@ -417,6 +453,7 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
         description: _description.text.trim(),
         categoryId: _categoryId,
         type: _type,
+        place: _place?.copyWith(adresseComplement: _adresse.text.trim()),
       );
       if (_logoBytes != null || _coverBytes != null) {
         await widget.marketplace.updateVendorMedia(
@@ -463,7 +500,9 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
                 stepIndex: 1,
                 api: widget.marketplace,
                 title: context.tr('Informations légales'),
-                subtitle: context.tr('Renseignez les informations légales de votre entreprise.'),
+                subtitle: context.tr(
+                  'Renseignez les informations légales de votre entreprise.',
+                ),
                 nextLabel: 'Suivant',
                 loading: _submitting,
                 onBack: () => _goTo(0),
@@ -480,13 +519,17 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
                   adresse: _adresse,
                   onGeoChanged: (selection) =>
                       setState(() => _geo = selection.geo),
+                  initialPlace: _place,
+                  onPlaceChanged: (place) => setState(() => _place = place),
                 ),
               ),
               OnboardingScaffold(
                 stepIndex: 2,
                 api: widget.marketplace,
                 title: context.tr('Documents requis'),
-                subtitle: context.tr('Envoyez les justificatifs demandés pour la vérification.'),
+                subtitle: context.tr(
+                  'Envoyez les justificatifs demandés pour la vérification.',
+                ),
                 nextLabel: 'Suivant',
                 onBack: () => _goTo(1),
                 onNext: _continueFromDocuments,
@@ -501,7 +544,9 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
                 stepIndex: 3,
                 api: widget.marketplace,
                 title: context.tr('Configuration de la boutique'),
-                subtitle: context.tr('Personnalisez la vitrine de votre boutique.'),
+                subtitle: context.tr(
+                  'Personnalisez la vitrine de votre boutique.',
+                ),
                 nextLabel: 'Suivant',
                 loading: _submitting,
                 onBack: () => _goTo(2),
@@ -512,7 +557,8 @@ class _VendorOnboardingScreenState extends State<VendorOnboardingScreen> {
                   description: _description,
                   categories: _categories,
                   selectedCategoryId: _categoryId,
-                  onCategoryChanged: (value) => setState(() => _categoryId = value),
+                  onCategoryChanged: (value) =>
+                      setState(() => _categoryId = value),
                   selectedType: _type,
                   onTypeChanged: (value) => setState(() => _type = value),
                   logoBytes: _logoBytes,

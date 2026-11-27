@@ -153,6 +153,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::prefix('client/me')->group(function (): void {
         Route::post('/onboarding', [ClientController::class, 'onboarding'])->name('api.v1.client.me.onboarding');
         Route::post('/documents', [ClientController::class, 'uploadDocument'])->name('api.v1.client.me.documents');
+        Route::get('/documents', [ClientController::class, 'documents'])->name('api.v1.client.me.documents.index');
         Route::get('/status', [ClientController::class, 'status'])->name('api.v1.client.me.status');
     });
 
@@ -323,14 +324,18 @@ Route::middleware('auth:sanctum')->group(function (): void {
     });
 });
 
-// Document vendeur : consultation via URL temporaire signée (disque privé).
+// Pièces privées : URL signée + session, et vérification de propriété dans le
+// contrôleur. Aucun fichier n'est jamais exposé sur le disque public.
+Route::get('/client/me/documents/{document}/download', [ClientController::class, 'downloadDocument'])
+    ->middleware(['auth:sanctum', 'signed'])
+    ->name('api.v1.client.me.documents.download');
+
 Route::get('/vendors/me/documents/{document}/download', [VendorController::class, 'downloadDocument'])
-    ->middleware('signed')
+    ->middleware(['auth:sanctum', 'signed'])
     ->name('api.v1.vendors.me.documents.download');
 
-// Document livreur : consultation via URL temporaire signée (disque privé).
 Route::get('/driver/me/documents/{document}/download', [DriverController::class, 'downloadDocument'])
-    ->middleware('signed')
+    ->middleware(['auth:sanctum', 'signed'])
     ->name('api.v1.driver.me.documents.download');
 
 Route::get('/categories', [CatalogController::class, 'categories'])->name('api.v1.categories.index');

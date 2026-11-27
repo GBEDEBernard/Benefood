@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Support\GeoFields;
 use App\Support\Phone;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 
@@ -22,9 +23,16 @@ use Illuminate\Support\Str;
  */
 class DriverOnboardingService
 {
-    public function __construct(private readonly AuthService $auth) {}
+    public function __construct(
+        private readonly AuthService $auth,
+        private readonly IdentityDocumentService $documents,
+    ) {}
 
-    public function candidacy(User $user, array $data): DriverProfile
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>|null  $place  Zone de couverture structurée
+     */
+    public function candidacy(User $user, array $data, ?array $place = null): DriverProfile
     {
         if ($user->driverProfile()->exists()) {
             throw new DomainException('driver.already_onboarded', 'Un profil livreur existe déjà pour ce compte.', 409);
@@ -35,13 +43,36 @@ class DriverOnboardingService
             'type' => DriverType::Independent->value,
             'status' => DriverStatus::Candidate->value,
             'vehicle' => $data['vehicle'] ?? null,
-            'city' => $data['city'] ?? null,
-            'area' => $data['area'] ?? null,
+            'city' => $data['city'] ?? $place['commune_nom'] ?? $place['departement_nom'] ?? null,
+            'area' => $data['area'] ?? $place['arrondissement_nom'] ?? $place['quartier_nom'] ?? null,
+            ...($place === null ? [] : GeoFields::placeColumns($place)),
         ]);
 
         $this->recordHistory($profile, null, DriverStatus::Candidate, actorType: 'user', actorId: $user->id);
 
         $this->auth->assignRole($user, 'driver-independent', isActive: false);
+
+        return $profile->fresh();
+    }
+
+    /**
+     * Met à jour la zone de couverture depuis l'écran profil.
+     *
+     * @param  array<string, mixed>|null  $place
+     */
+    public function updateProfile(User $user, ?array $place): ?DriverProfile
+    {
+        $profile = $user->driverProfile()->first();
+
+        if ($profile === null || $place === null) {
+            return $profile;
+        }
+
+        $profile->update(array_filter([
+            'city' => $place['commune_nom'] ?? $place['departement_nom'] ?? null,
+            'area' => $place['arrondissement_nom'] ?? $place['quartier_nom'] ?? null,
+            ...GeoFields::placeColumns($place),
+        ], fn ($value) => $value !== null));
 
         return $profile->fresh();
     }
@@ -54,14 +85,13 @@ class DriverOnboardingService
             throw new DomainException('driver.invalid_document_type', "Le type « {$documentType} » n'est pas reconnu.", 422);
         }
 
-        $filename = $docTypeEnum->value.'-'.uniqid('', true).'.'.$file->getClientOriginalExtension();
-        $path = $file->storeAs("driver-documents/{$profile->id}", $filename, 'private');
-
-        $document = $profile->documents()->create([
-            'type' => $docTypeEnum->value,
-            'file_path' => $path,
-            'status' => DriverDocumentStatus::Submitted->value,
-        ]);
+        $document = $this->documents->store(
+            $profile,
+            $file,
+            $docTypeEnum->value,
+            DriverDocumentStatus::class,
+            $actor,
+        );
 
         if ($profile->status === DriverStatus::Candidate->value) {
             $profile->update(['status' => DriverStatus::PendingValidation->value]);
@@ -127,9 +157,10 @@ class DriverOnboardingService
                 'available' => $profile->available,
                 'rating' => $profile->rating,
                 'geo' => $profile->user === null ? null : GeoFields::payload($profile->user),
+                'place' => GeoFields::placePayload($profile),
                 'created_at' => $profile->created_at?->toIso8601String(),
             ],
-            'documents' => $profile->documents
+            'documents' => $this->activeDocuments($profile)
                 ->sortBy('created_at')
                 ->map(fn (DriverDocument $document) => $this->documentPayload($document))
                 ->values(),
@@ -148,6 +179,7 @@ class DriverOnboardingService
             'type' => $document->type,
             'status' => $document->status,
             'reason' => $document->reason,
+            'replaces_document_id' => $document->replaces_document_id,
             'file_name' => basename($document->file_path),
             'created_at' => $document->created_at?->toIso8601String(),
             'reviewed_at' => $document->reviewed_at?->toIso8601String(),
@@ -157,6 +189,16 @@ class DriverOnboardingService
                 ['document' => $document->id],
             ),
         ];
+    }
+
+    /**
+     * @return Collection<int, DriverDocument>
+     */
+    private function activeDocuments(DriverProfile $profile): Collection
+    {
+        return $profile->documents
+            ->reject(fn (DriverDocument $document): bool => $document->status === DriverDocumentStatus::Superseded->value)
+            ->values();
     }
 
     public function recordHistory(

@@ -344,7 +344,7 @@ final class GeoFields
 
     /**
      * @param  array<string, mixed>  $place
-     * @return array<string, mixed> Colonnes de `client_profiles`
+     * @return array<string, mixed> Colonnes `place_*` d'un profil client, livreur ou vendeur
      */
     public static function placeColumns(array $place): array
     {

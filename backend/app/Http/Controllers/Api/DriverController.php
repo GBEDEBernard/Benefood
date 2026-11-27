@@ -8,6 +8,7 @@ use App\Models\DriverDocument;
 use App\Models\DriverProfile;
 use App\Models\User;
 use App\Services\DriverOnboardingService;
+use App\Services\IdentityDocumentService;
 use App\Support\Api;
 use App\Support\GeoFields;
 use App\Support\Phone;
@@ -29,13 +30,19 @@ class DriverController extends Controller
             'area' => ['sometimes', 'nullable', 'string', 'max:120'],
             'latitude' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['sometimes', 'nullable', 'numeric', 'between:-180,180'],
-        ], GeoFields::rules()));
+        ], array_merge(GeoFields::rules(), GeoFields::placeRules())));
 
         $user = $request->user();
-        $geo = GeoFields::resolve($data, ['current' => $user]);
+        $place = isset($data['place'])
+            ? GeoFields::normalizePlace($data['place'])
+            : null;
+        $geoInput = $place === null
+            ? $data
+            : array_merge($data, GeoFields::placeGeoInput($place));
+        $geo = GeoFields::resolve($geoInput, ['current' => $user]);
         unset($data['country_code']);
 
-        $profile = $this->driverService->candidacy($user, $data);
+        $profile = $this->driverService->candidacy($user, $data, $place);
 
         if ($geo !== []) {
             if (in_array($geo['location_source'] ?? null, ['gps', 'map'], true)
@@ -51,14 +58,17 @@ class DriverController extends Controller
             'type' => $profile->type,
             'status' => $profile->status,
             'geo' => GeoFields::payload($user->fresh()->loadMissing(['country', 'division', 'locality'])),
+            'place' => $place ?? GeoFields::placePayload($profile),
         ]);
     }
 
     public function uploadDocument(Request $request): JsonResponse
     {
-        $request->validate([
+        $data = $request->validate([
             'type' => ['required', 'string', 'in:'.implode(',', DriverDocumentType::values())],
-            'document' => ['required', 'file', 'mimes:pdf,png,jpg,jpeg,webp', 'max:5120'],
+        ]);
+        $request->validate([
+            'document' => IdentityDocumentService::fileRules('driver', (string) $data['type']),
         ]);
 
         $user = $request->user();
@@ -74,7 +84,7 @@ class DriverController extends Controller
 
         $this->authorize('manageDocuments', $profile);
 
-        $document = $this->driverService->submitDocument($profile, $request->file('document'), $request->input('type'), $user);
+        $document = $this->driverService->submitDocument($profile, $request->file('document'), $data['type'], $user);
 
         return Api::created([
             'id' => $document->id,
@@ -96,8 +106,18 @@ class DriverController extends Controller
         return Api::ok($this->driverService->getStatus($profile));
     }
 
-    public function downloadDocument(DriverDocument $document)
+    /**
+     * Consultation d'une pièce via URL signée : fichier privé et propriétaire
+     * du dossier uniquement.
+     */
+    public function downloadDocument(Request $request, DriverDocument $document)
     {
+        $profile = $document->driverProfile;
+
+        if ($profile === null || $request->user()->id !== $profile->user_id) {
+            return Api::error('Accès refusé.', 'forbidden', 403);
+        }
+
         if (! Storage::disk('private')->exists($document->file_path)) {
             return Api::error('Document introuvable.', 'not_found', 404);
         }

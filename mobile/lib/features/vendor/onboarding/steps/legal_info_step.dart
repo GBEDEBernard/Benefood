@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/data/marketplace_api.dart';
+import '../../../../shared/models/place_selection.dart';
 import '../../../../shared/widgets/city_area_picker.dart';
 import '../widgets/custom_text_field.dart';
 import '../../../../core/i18n/app_localizations.dart';
@@ -20,6 +21,8 @@ class LegalInfoStep extends StatelessWidget {
     required this.area,
     required this.adresse,
     this.onGeoChanged,
+    this.initialPlace,
+    this.onPlaceChanged,
   });
 
   final MarketplaceApi marketplace;
@@ -32,6 +35,8 @@ class LegalInfoStep extends StatelessWidget {
   final TextEditingController area;
   final TextEditingController adresse;
   final ValueChanged<CityAreaSelection>? onGeoChanged;
+  final PlaceSelection? initialPlace;
+  final ValueChanged<PlaceSelection?>? onPlaceChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -83,7 +88,10 @@ class LegalInfoStep extends StatelessWidget {
             marketplace: marketplace,
             cityController: city,
             areaController: area,
+            addressController: adresse,
+            initialPlace: initialPlace,
             onChanged: onGeoChanged,
+            onPlaceChanged: onPlaceChanged,
           ),
           const SizedBox(height: 14),
           CustomTextField(
@@ -92,7 +100,8 @@ class LegalInfoStep extends StatelessWidget {
             controller: adresse,
             hint: 'Numéro, rue, repère près de votre boutique',
             maxLines: 3,
-            validator: (v) => _required(v, 'Indiquez l\u2019adresse de la boutique'),
+            validator: (v) =>
+                _required(v, 'Indiquez l\u2019adresse de la boutique'),
           ),
         ],
       ),

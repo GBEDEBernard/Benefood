@@ -11,6 +11,8 @@ use App\Models\ClientProfile;
 use App\Models\User;
 use App\Support\GeoFields;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\URL;
 
 /**
  * Onboarding du compte client (J19) : coordonnées + pièces justificatives
@@ -27,6 +29,8 @@ class ClientOnboardingService
         ClientDocumentType::IdCard->value,
         ClientDocumentType::ProofOfAddress->value,
     ];
+
+    public function __construct(private readonly IdentityDocumentService $documents) {}
 
     /**
      * @param  array<string, mixed>  $data
@@ -62,6 +66,34 @@ class ClientOnboardingService
         return $this->syncActivation($profile->fresh());
     }
 
+    /**
+     * Met à jour les coordonnées et le lieu structurés depuis l'écran profil.
+     * Le profil n'est créé que par l'onboarding : ici on ne touche qu'un
+     * dossier existant.
+     *
+     * @param  array<string, mixed>|null  $place
+     */
+    public function updateProfile(User $user, ?array $place): ?ClientProfile
+    {
+        $profile = $user->clientProfile()->first();
+
+        if ($profile === null) {
+            return null;
+        }
+
+        $placeColumns = $place === null ? [] : GeoFields::placeColumns($place);
+        $profile->update(array_filter([
+            'full_name' => $user->name,
+            'phone' => $user->phone,
+            'address' => $user->adresse_texte,
+            'city' => $place['commune_nom'] ?? $place['departement_nom'] ?? null,
+            'area' => $place['arrondissement_nom'] ?? $place['quartier_nom'] ?? null,
+            ...$placeColumns,
+        ], fn ($value) => $value !== null));
+
+        return $profile->fresh();
+    }
+
     public function submitDocument(ClientProfile $profile, UploadedFile $file, string $documentType): ClientDocument
     {
         $docType = ClientDocumentType::tryFrom($documentType);
@@ -70,14 +102,13 @@ class ClientOnboardingService
             throw new DomainException('client.invalid_document_type', "Le type « {$documentType} » n'est pas reconnu.", 422);
         }
 
-        $filename = $docType->value.'-'.uniqid('', true).'.'.$file->getClientOriginalExtension();
-        $path = $file->storeAs("client-documents/{$profile->id}", $filename, 'private');
-
-        $document = $profile->documents()->create([
-            'type' => $docType->value,
-            'file_path' => $path,
-            'status' => ClientDocumentStatus::Submitted->value,
-        ]);
+        $document = $this->documents->store(
+            $profile,
+            $file,
+            $docType->value,
+            ClientDocumentStatus::class,
+            $profile->user,
+        );
 
         $this->syncActivation($profile->fresh());
 
@@ -86,10 +117,12 @@ class ClientOnboardingService
 
     /**
      * Active le compte client dès que tous les documents requis sont transmis.
+     * Les pièces historisées ne comptent pas : un renvoi remet le dossier en
+     * attente tant que la nouvelle pièce n'est pas vérifiée.
      */
     private function syncActivation(ClientProfile $profile): ClientProfile
     {
-        $submitted = $profile->documents()->pluck('type')->all();
+        $submitted = $this->activeDocuments($profile)->pluck('type')->all();
         $complete = empty(array_diff(self::REQUIRED_DOCUMENTS, $submitted));
 
         if ($complete && $profile->status === ClientStatus::Pending->value) {
@@ -104,7 +137,7 @@ class ClientOnboardingService
     {
         $profile->load(['documents', 'user.country', 'user.division', 'user.locality']);
 
-        $submitted = $profile->documents->pluck('type')->all();
+        $documents = $this->activeDocuments($profile);
 
         return [
             'profile' => [
@@ -120,15 +153,58 @@ class ClientOnboardingService
                 'place' => GeoFields::placePayload($profile),
                 'created_at' => $profile->created_at?->toIso8601String(),
             ],
-            'documents' => $profile->documents->map(fn (ClientDocument $document) => [
-                'id' => $document->id,
-                'type' => $document->type,
-                'status' => $document->status,
-                'reason' => $document->reason,
-                'created_at' => $document->created_at?->toIso8601String(),
-            ])->values(),
+            'documents' => $documents->map(fn (ClientDocument $document) => $this->documentPayload($document))->values(),
             'required' => self::REQUIRED_DOCUMENTS,
-            'completed' => empty(array_diff(self::REQUIRED_DOCUMENTS, $submitted)),
+            'completed' => empty(array_diff(self::REQUIRED_DOCUMENTS, $documents->pluck('type')->all())),
         ];
+    }
+
+    /**
+     * @return Collection<int, ClientDocument>
+     */
+    public function getDocuments(ClientProfile $profile): Collection
+    {
+        $profile->loadMissing('documents');
+
+        return $this->activeDocuments($profile)
+            ->sortBy('created_at')
+            ->values();
+    }
+
+    /**
+     * Détail d'une pièce client, avec URL signée de consultation.
+     *
+     * @return array<string, mixed>
+     */
+    public function documentPayload(ClientDocument $document): array
+    {
+        return [
+            'id' => $document->id,
+            'type' => $document->type,
+            'status' => $document->status,
+            'reason' => $document->reason,
+            'replaces_document_id' => $document->replaces_document_id,
+            'file_name' => basename($document->file_path),
+            'created_at' => $document->created_at?->toIso8601String(),
+            'reviewed_at' => $document->reviewed_at?->toIso8601String(),
+            'url' => URL::temporarySignedRoute(
+                'api.v1.client.me.documents.download',
+                now()->addMinutes(30),
+                ['document' => $document->id],
+            ),
+        ];
+    }
+
+    /**
+     * Les pièces remplacées restent en base pour l'historique mais ne sont
+     * plus affichées ni comptées comme actives.
+     *
+     * @return Collection<int, ClientDocument>
+     */
+    private function activeDocuments(ClientProfile $profile): Collection
+    {
+        return $profile->documents
+            ->reject(fn (ClientDocument $document): bool => $document->status === ClientDocumentStatus::Superseded->value)
+            ->values();
     }
 }

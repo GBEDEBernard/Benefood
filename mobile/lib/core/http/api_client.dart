@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
@@ -18,9 +19,9 @@ class ApiClient {
     required TokenStore tokenStore,
     String? baseUrl,
     this.timeout = const Duration(seconds: 15),
-  })  : _http = httpClient ?? http.Client(),
-        _baseUrlOverride = baseUrl,
-        _tokenStore = tokenStore;
+  }) : _http = httpClient ?? http.Client(),
+       _baseUrlOverride = baseUrl,
+       _tokenStore = tokenStore;
 
   final http.Client _http;
   final String? _baseUrlOverride;
@@ -44,6 +45,50 @@ class ApiClient {
     bool auth = true,
   }) {
     return _request('GET', path, query: query, auth: auth);
+  }
+
+  /// Récupère les octets d'une URL (notamment une URL signée) sans la
+  /// réécrire : la signature dépend de l'hôte, du chemin et de la query.
+  /// Le token Sanctum est ajouté car les pièces privées exigent une session.
+  Future<Uint8List> getBytes(String url, {bool auth = true}) async {
+    final uri = url.startsWith('http://') || url.startsWith('https://')
+        ? Uri.parse(url)
+        : _uri(url);
+    final request = http.Request('GET', uri);
+    request.headers.addAll(AppConfig.tunnelHeaders);
+    request.headers['Accept'] = '*/*';
+    if (auth) {
+      final token = await _tokenStore.readToken().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => null,
+      );
+      if (token != null) {
+        request.headers['Authorization'] = 'Bearer $token';
+      }
+    }
+
+    var response = await _send(request);
+    if (response.statusCode == 401 && auth && await _refreshToken()) {
+      final refreshed = await _tokenStore.readToken().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => null,
+      );
+      if (refreshed != null) {
+        request.headers['Authorization'] = 'Bearer $refreshed';
+      }
+      response = await _send(request);
+    }
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return Uint8List.fromList(response.bodyBytes);
+    }
+
+    final exception = ApiException.fromResponse(response);
+    debugPrint(
+      'BENINFOOD_API ERROR GET ${response.request?.url} '
+      '-> ${exception.status} ${exception.code ?? 'no-code'}: ${exception.message}',
+    );
+    throw exception;
   }
 
   Future<Map<String, dynamic>> post(
@@ -100,12 +145,14 @@ class ApiClient {
         request.fields.addAll(fields);
         files?.forEach((name, bytes) {
           final fileName = fileNames?[name] ?? '$name.bin';
-          request.files.add(http.MultipartFile.fromBytes(
-            name,
-            bytes,
-            filename: fileName,
-            contentType: _contentTypeFor(fileName),
-          ));
+          request.files.add(
+            http.MultipartFile.fromBytes(
+              name,
+              bytes,
+              filename: fileName,
+              contentType: _contentTypeFor(fileName),
+            ),
+          );
         });
 
         // Les uploads (surtout les vidéos et le cold start Render) peuvent
@@ -149,9 +196,9 @@ class ApiClient {
     request.headers.addAll(AppConfig.tunnelHeaders);
     if (auth) {
       final token = await _tokenStore.readToken().timeout(
-            const Duration(seconds: 5),
-            onTimeout: () => null,
-          );
+        const Duration(seconds: 5),
+        onTimeout: () => null,
+      );
       if (token != null) {
         request.headers['Authorization'] = 'Bearer $token';
       }
@@ -164,7 +211,12 @@ class ApiClient {
     }
 
     final response = await _send(request);
-    return _decode(response, attemptsLeft: auth ? 1 : 0, method: method, uri: uri);
+    return _decode(
+      response,
+      attemptsLeft: auth ? 1 : 0,
+      method: method,
+      uri: uri,
+    );
   }
 
   Future<http.Response> _send(http.Request request) async {
@@ -175,7 +227,9 @@ class ApiClient {
       debugPrint('BENINFOOD_API TIMEOUT ${request.method} ${request.url}');
       throw ApiException.timeout();
     } on http.ClientException catch (e) {
-      debugPrint('BENINFOOD_API NETWORK ${request.method} ${request.url}: ${e.message}');
+      debugPrint(
+        'BENINFOOD_API NETWORK ${request.method} ${request.url}: ${e.message}',
+      );
       throw ApiException.network(e.message);
     } catch (e) {
       debugPrint('BENINFOOD_API NETWORK ${request.method} ${request.url}: $e');
@@ -226,12 +280,12 @@ class ApiClient {
   bool _lastAuth = true;
 
   Future<Map<String, dynamic>> _retryLastRequest() => _request(
-        _lastMethod!,
-        _lastPath!,
-        body: _lastBody,
-        query: _lastQuery ?? const {},
-        auth: _lastAuth,
-      );
+    _lastMethod!,
+    _lastPath!,
+    body: _lastBody,
+    query: _lastQuery ?? const {},
+    auth: _lastAuth,
+  );
 
   Future<bool> _refreshToken() async {
     if (_refreshing) {

@@ -25,6 +25,7 @@ use Laravel\Sanctum\HasApiTokens;
     'phone_verified_at',
     'email_verified_at',
     'avatar_path',
+    'avatar_is_custom',
     'wallet_balance',
     'latitude',
     'longitude',
@@ -53,6 +54,7 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'phone_verified_at' => 'datetime',
+            'avatar_is_custom' => 'boolean',
             'password' => 'hashed',
             'latitude' => 'float',
             'longitude' => 'float',

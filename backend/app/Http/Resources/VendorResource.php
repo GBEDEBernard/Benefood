@@ -27,6 +27,7 @@ class VendorResource extends JsonResource
             'city' => $this->city,
             'area' => $this->area,
             'address' => $this->address,
+            'place' => GeoFields::placePayload($this->resource),
             'latitude' => $this->latitude,
             'longitude' => $this->longitude,
             'pickup_address' => $this->pickup_address,

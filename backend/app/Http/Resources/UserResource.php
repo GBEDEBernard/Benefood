@@ -21,6 +21,7 @@ class UserResource extends JsonResource
             'status' => $this->status,
             'locale' => $this->locale,
             'avatar_url' => $this->mediaUrl($this->avatar_path),
+            'avatar_is_custom' => (bool) $this->avatar_is_custom,
             'wallet_balance' => (int) $this->wallet_balance,
             'email_verified_at' => $this->email_verified_at?->toIso8601String(),
             'phone_verified_at' => $this->phone_verified_at?->toIso8601String(),

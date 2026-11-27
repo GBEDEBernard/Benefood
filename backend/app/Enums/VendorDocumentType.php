@@ -15,4 +15,5 @@ enum VendorDocumentType: string
     case BusinessRegistration = 'business_registration';
     case Ifu = 'ifu';
     case StorePhoto = 'store_photo';
+    case HolderPhoto = 'holder_photo';
 }

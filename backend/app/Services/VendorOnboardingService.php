@@ -13,6 +13,7 @@ use App\Models\VendorDocument;
 use App\Support\GeoFields;
 use App\Support\Phone;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 
@@ -21,9 +22,16 @@ use Illuminate\Support\Facades\URL;
  */
 class VendorOnboardingService
 {
-    public function __construct(private readonly AuthService $auth) {}
+    public function __construct(
+        private readonly AuthService $auth,
+        private readonly IdentityDocumentService $documents,
+    ) {}
 
-    public function onboard(User $user, array $data): Vendor
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>|null  $place  Lieu structuré de la boutique
+     */
+    public function onboard(User $user, array $data, ?array $place = null): Vendor
     {
         if ($user->vendor()->exists()) {
             throw new DomainException('vendor.already_onboarded', 'Un profil vendeur existe déjà pour ce compte.', 409);
@@ -38,9 +46,9 @@ class VendorOnboardingService
             'type' => $data['type'] ?? VendorType::Boutique->value,
             'phone' => Phone::normalize($data['phone']),
             'email' => mb_strtolower(trim((string) ($data['email'] ?? ''))),
-            'city' => $data['city'] ?? null,
-            'area' => $data['area'] ?? null,
-            'address' => $data['address'] ?? null,
+            'city' => $data['city'] ?? $place['commune_nom'] ?? $place['departement_nom'] ?? null,
+            'area' => $data['area'] ?? $place['arrondissement_nom'] ?? $place['quartier_nom'] ?? null,
+            'address' => $data['address'] ?? $place['adresse_complement'] ?? null,
             'latitude' => $data['latitude'] ?? null,
             'longitude' => $data['longitude'] ?? null,
             'pickup_latitude' => $data['pickup_latitude'] ?? null,
@@ -55,11 +63,38 @@ class VendorOnboardingService
             'location_source' => $data['location_source'] ?? null,
             'category_id' => $data['category_id'] ?? null,
             'status' => VendorStatus::Registered->value,
+            ...($place === null ? [] : GeoFields::placeColumns($place)),
         ]);
 
         $this->recordHistory($vendor, null, VendorStatus::Registered, actorType: 'user', actorId: $user->id);
 
         $this->auth->assignRole($user, 'vendor', isActive: false);
+
+        return $vendor->fresh();
+    }
+
+    /**
+     * Met à jour les coordonnées et le lieu structuré de la boutique depuis
+     * l'écran profil.
+     *
+     * @param  array<string, mixed>|null  $place
+     */
+    public function updateProfile(User $user, ?array $place): ?Vendor
+    {
+        $vendor = $user->vendor()->first();
+
+        if ($vendor === null) {
+            return null;
+        }
+
+        $placeColumns = $place === null ? [] : GeoFields::placeColumns($place);
+        $vendor->update(array_filter([
+            'phone' => $user->phone,
+            'city' => $place['commune_nom'] ?? $place['departement_nom'] ?? null,
+            'area' => $place['arrondissement_nom'] ?? $place['quartier_nom'] ?? null,
+            'address' => $place['adresse_complement'] ?? $user->adresse_texte ?? null,
+            ...$placeColumns,
+        ], fn ($value) => $value !== null));
 
         return $vendor->fresh();
     }
@@ -76,15 +111,13 @@ class VendorOnboardingService
             throw new DomainException('vendor.invalid_document_type', "Le type « {$documentType} » n'est pas reconnu.", 422);
         }
 
-        $filename = $docTypeEnum->value.'-'.uniqid('', true).'.'.$file->getClientOriginalExtension();
-        $path = $file->storeAs("vendor-documents/{$vendor->id}", $filename, 'private');
-
-        $document = $vendor->documents()->create([
-            'type' => $docTypeEnum->value,
-            'file_path' => $path,
-            'status' => VendorDocumentStatus::Submitted->value,
-            'submitted_by' => $actor->id,
-        ]);
+        $document = $this->documents->store(
+            $vendor,
+            $file,
+            $docTypeEnum->value,
+            VendorDocumentStatus::class,
+            $actor,
+        );
 
         if ($vendor->status === VendorStatus::Registered->value) {
             $vendor->update(['status' => VendorStatus::PendingVerification->value]);
@@ -106,6 +139,8 @@ class VendorOnboardingService
             'pickupLocality',
         ]);
 
+        $documents = $this->activeDocuments($vendor);
+
         return [
             'vendor' => [
                 'id' => $vendor->id,
@@ -116,6 +151,7 @@ class VendorOnboardingService
                 'phone' => $vendor->phone,
                 'email' => $vendor->email,
                 'city' => $vendor->city,
+                'area' => $vendor->area,
                 'address' => $vendor->address,
                 'latitude' => $vendor->latitude,
                 'longitude' => $vendor->longitude,
@@ -123,6 +159,7 @@ class VendorOnboardingService
                 'pickup_longitude' => $vendor->pickup_longitude,
                 'geo' => GeoFields::payload($vendor),
                 'pickup_geo' => GeoFields::payload($vendor, 'pickup_'),
+                'place' => GeoFields::placePayload($vendor),
                 'category_id' => $vendor->category_id,
                 'logo_url' => $this->mediaUrl($vendor->logo_url),
                 'cover_url' => $this->mediaUrl($vendor->cover_url),
@@ -137,7 +174,7 @@ class VendorOnboardingService
                     'is_closed' => (bool) $hour->is_closed,
                 ])->values(),
             ],
-            'documents' => $vendor->documents
+            'documents' => $documents
                 ->sortBy('created_at')
                 ->map(fn (VendorDocument $document) => $this->documentPayload($document))
                 ->values(),
@@ -157,13 +194,14 @@ class VendorOnboardingService
         $vendor->loadMissing('documents');
 
         $status = VendorStatus::tryFrom($vendor->status);
-        $reviewed = $vendor->documents->contains(fn (VendorDocument $document) => $document->status !== VendorDocumentStatus::Submitted->value);
+        $documents = $this->activeDocuments($vendor);
+        $reviewed = $documents->contains(fn (VendorDocument $document) => $document->status !== VendorDocumentStatus::Submitted->value);
         $validated = $vendor->approved_at !== null || in_array($status, [VendorStatus::Verified, VendorStatus::Active, VendorStatus::Suspended, VendorStatus::Closed], true);
 
         $steps = [
             ['key' => 'registration', 'label' => 'Inscription', 'done' => true],
             ['key' => 'legal_information', 'label' => 'Informations légales', 'done' => $vendor->business_name !== null && $vendor->phone !== null],
-            ['key' => 'documents_submitted', 'label' => 'Documents soumis', 'done' => $vendor->documents->isNotEmpty()],
+            ['key' => 'documents_submitted', 'label' => 'Documents soumis', 'done' => $documents->isNotEmpty()],
             ['key' => 'verification', 'label' => 'Vérification', 'done' => $reviewed],
             ['key' => 'validated', 'label' => 'Dossier validé', 'done' => $validated],
             ['key' => 'shop_activated', 'label' => 'Boutique activée', 'done' => $status === VendorStatus::Active],
@@ -186,6 +224,7 @@ class VendorOnboardingService
             'type' => $document->type,
             'status' => $document->status,
             'reason' => $document->reason,
+            'replaces_document_id' => $document->replaces_document_id,
             'file_name' => basename($document->file_path),
             'created_at' => $document->created_at?->toIso8601String(),
             'reviewed_at' => $document->reviewed_at?->toIso8601String(),
@@ -195,6 +234,16 @@ class VendorOnboardingService
                 ['document' => $document->id],
             ),
         ];
+    }
+
+    /**
+     * @return Collection<int, VendorDocument>
+     */
+    public function activeDocuments(Vendor $vendor): Collection
+    {
+        return $vendor->documents
+            ->reject(fn (VendorDocument $document): bool => $document->status === VendorDocumentStatus::Superseded->value)
+            ->values();
     }
 
     /**

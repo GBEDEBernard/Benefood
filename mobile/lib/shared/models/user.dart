@@ -2,17 +2,21 @@ import 'geo_reference.dart';
 
 /// Rôle dans l'application (client/vendeur/livreur).
 class UserRole {
-  const UserRole({required this.slug, required this.name, this.isActive = false});
+  const UserRole({
+    required this.slug,
+    required this.name,
+    this.isActive = false,
+  });
 
   final String slug;
   final String name;
   final bool isActive;
 
   factory UserRole.fromJson(Map<String, dynamic> json) => UserRole(
-        slug: _string(json['slug']),
-        name: _string(json['name']),
-        isActive: _bool(json['is_active']),
-      );
+    slug: _string(json['slug']),
+    name: _string(json['name']),
+    isActive: _bool(json['is_active']),
+  );
 }
 
 /// Contexte d'utilisation de l'application.
@@ -26,7 +30,11 @@ class AppContext {
   static const String vendor = 'vendor';
   static const String driver = 'driver';
 
-  static const List<String> driverSlugs = ['driver', 'driver-independent', 'driver-beninfood'];
+  static const List<String> driverSlugs = [
+    'driver',
+    'driver-independent',
+    'driver-beninfood',
+  ];
 
   /// Slug envoyé à `POST /auth/register` pour demander l'espace livreur.
   /// L'API n'accepte que `client`, `vendor` et `driver-independent`.
@@ -53,12 +61,14 @@ class User {
     this.status = 'active',
     this.locale = 'fr',
     this.avatarUrl,
+    this.avatarIsCustom = false,
     this.walletBalance = 0,
     this.phoneVerifiedAt,
     this.createdAt,
     this.roles = const [],
     this.geo,
     this.geographicPath,
+    this.adresseTexte,
   });
 
   final String id;
@@ -68,24 +78,25 @@ class User {
   final String status;
   final String locale;
   final String? avatarUrl;
+  final bool avatarIsCustom;
   final int walletBalance;
   final String? phoneVerifiedAt;
   final String? createdAt;
   final List<UserRole> roles;
   final GeoReferenceSelection? geo;
   final String? geographicPath;
+  final String? adresseTexte;
 
   bool get isActive => status == 'active';
   bool get isSuspended => status == 'suspended';
   bool get hasRoleVendor => roles.any((r) => r.slug == AppContext.vendor);
-  bool get hasRoleDriver => roles.any((r) => AppContext.driverSlugs.contains(r.slug));
+  bool get hasRoleDriver =>
+      roles.any((r) => AppContext.driverSlugs.contains(r.slug));
   bool get hasRoleClient => roles.any((r) => r.slug == AppContext.client);
 
   /// Contexte `client` / `vendor` / `driver` accessibles par cet utilisateur.
-  Set<String> get contexts => roles
-      .map((r) => AppContext.fromSlug(r.slug))
-      .whereType<String>()
-      .toSet();
+  Set<String> get contexts =>
+      roles.map((r) => AppContext.fromSlug(r.slug)).whereType<String>().toSet();
 
   List<String> get roleSlugs => roles.map((r) => r.slug).toList();
 
@@ -120,6 +131,7 @@ class User {
       status: _string(json['status'], 'active'),
       locale: _string(json['locale'], 'fr'),
       avatarUrl: _nullableString(json['avatar_url']),
+      avatarIsCustom: _bool(json['avatar_is_custom']),
       walletBalance: _int(json['wallet_balance']),
       phoneVerifiedAt: _nullableString(json['phone_verified_at']),
       createdAt: _nullableString(json['created_at']),
@@ -128,45 +140,51 @@ class User {
           ? GeoReferenceSelection.fromApiPayload(json)
           : null,
       geographicPath: _nullableString(json['geographic_path']),
+      adresseTexte: _nullableString(json['adresse_texte']),
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'phone': phone,
-        'email': email,
-        'status': status,
-        'locale': locale,
-        'avatar_url': avatarUrl,
-        'wallet_balance': walletBalance,
-        'roles': roles
-            .map((r) => {'slug': r.slug, 'name': r.name, 'is_active': r.isActive})
-            .toList(),
-      };
+    'id': id,
+    'name': name,
+    'phone': phone,
+    'email': email,
+    'status': status,
+    'locale': locale,
+    'avatar_url': avatarUrl,
+    'avatar_is_custom': avatarIsCustom,
+    'wallet_balance': walletBalance,
+    'adresse_texte': adresseTexte,
+    'roles': roles
+        .map((r) => {'slug': r.slug, 'name': r.name, 'is_active': r.isActive})
+        .toList(),
+  };
 
   User copyWith({
     String? email,
     String? name,
     String? avatarUrl,
+    bool? avatarIsCustom,
     int? walletBalance,
     String? locale,
-  }) =>
-      User(
-        id: id,
-        name: name ?? this.name,
-        phone: phone,
-        email: email ?? this.email,
-        status: status,
-        locale: locale ?? this.locale,
-        avatarUrl: avatarUrl ?? this.avatarUrl,
-        walletBalance: walletBalance ?? this.walletBalance,
-        phoneVerifiedAt: phoneVerifiedAt,
-        createdAt: createdAt,
-        roles: roles,
-        geo: geo,
-        geographicPath: geographicPath,
-      );
+    String? adresseTexte,
+  }) => User(
+    id: id,
+    name: name ?? this.name,
+    phone: phone,
+    email: email ?? this.email,
+    status: status,
+    locale: locale ?? this.locale,
+    avatarUrl: avatarUrl ?? this.avatarUrl,
+    avatarIsCustom: avatarIsCustom ?? this.avatarIsCustom,
+    walletBalance: walletBalance ?? this.walletBalance,
+    phoneVerifiedAt: phoneVerifiedAt,
+    createdAt: createdAt,
+    roles: roles,
+    geo: geo,
+    geographicPath: geographicPath,
+    adresseTexte: adresseTexte ?? this.adresseTexte,
+  );
 }
 
 String _string(dynamic value, [String fallback = '']) =>

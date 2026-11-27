@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../core/http/api_client.dart';
 import '../errors/api_exception.dart';
 import '../../shared/models/address.dart';
@@ -939,6 +941,16 @@ class MarketplaceApi {
     return _dataObject(response) ?? {};
   }
 
+  /// Pièces actives du client, avec URL signée de consultation.
+  Future<List<Map<String, dynamic>>> clientDocuments() async {
+    final response = await _api.get('/client/me/documents');
+    return _dataList(response);
+  }
+
+  /// Télécharge une pièce via son URL signée en conservant l'authentification
+  /// Sanctum : les fichiers ne sont jamais exposés publiquement.
+  Future<Uint8List> documentBytes(String signedUrl) => _api.getBytes(signedUrl);
+
   Future<void> vendorOnboarding({
     required String businessName,
     String? legalName,
@@ -952,6 +964,7 @@ class MarketplaceApi {
     String? categoryId,
     VendorType? type,
     GeoReferenceSelection? geo,
+    PlaceSelection? place,
   }) async {
     await _api.post(
       '/vendors/me/onboarding',
@@ -970,6 +983,7 @@ class MarketplaceApi {
           'category_id': categoryId,
         if (type != null) 'type': type.apiValue,
         ...?geo?.toJson(),
+        if (place != null) 'place': place.toJson(),
       },
     );
   }
@@ -990,6 +1004,7 @@ class MarketplaceApi {
     String? categoryId,
     VendorType? type,
     GeoReferenceSelection? geo,
+    PlaceSelection? place,
   }) async {
     await _api.patch(
       '/vendors/me',
@@ -1008,6 +1023,7 @@ class MarketplaceApi {
           'category_id': categoryId,
         if (type != null) 'type': type.apiValue,
         ...?geo?.toJson(),
+        if (place != null) 'place': place.toJson(),
       },
     );
   }
@@ -1034,6 +1050,7 @@ class MarketplaceApi {
     List<OpeningHour>? hours,
     GeoReferenceSelection? geo,
     GeoReferenceSelection? pickupGeo,
+    PlaceSelection? place,
   }) async {
     await _api.patch(
       '/vendors/me',
@@ -1064,6 +1081,7 @@ class MarketplaceApi {
         if (hours != null) 'hours': hours.map((h) => h.toJson()).toList(),
         ...?geo?.toJson(),
         ...?pickupGeo?.toPickupJson(),
+        if (place != null) 'place': place.toJson(),
       },
     );
   }
@@ -1155,6 +1173,7 @@ class MarketplaceApi {
     String? city,
     String? area,
     GeoReferenceSelection? geo,
+    PlaceSelection? place,
   }) async {
     await _api.post(
       '/driver/me/onboarding',
@@ -1163,6 +1182,7 @@ class MarketplaceApi {
         if (city != null && city.isNotEmpty) 'city': city,
         if (area != null && area.isNotEmpty) 'area': area,
         ...?geo?.toJson(),
+        if (place != null) 'place': place.toJson(),
       },
     );
   }
@@ -1215,13 +1235,28 @@ class MarketplaceApi {
     return User.fromJson(_dataObject(response) ?? {});
   }
 
-  Future<void> updateMe({String? name, String? email, String? locale}) async {
+  /// Met à jour le compte et, via `role_context`, le profil du rôle actif.
+  /// Le lieu structuré est normalisé côté backend avant persistance.
+  Future<void> updateMe({
+    String? name,
+    String? phone,
+    String? email,
+    String? locale,
+    String? roleContext,
+    String? adresseTexte,
+    PlaceSelection? place,
+  }) async {
     await _api.patch(
       '/me',
       body: {
         if (name != null && name.isNotEmpty) 'name': name,
+        if (phone != null && phone.isNotEmpty) 'phone': phone.trim(),
         if (email != null) 'email': email,
         'locale': ?locale,
+        if (roleContext != null && roleContext.isNotEmpty)
+          'role_context': roleContext,
+        if (adresseTexte != null) 'adresse_texte': adresseTexte,
+        if (place != null) 'place': place.toJson(),
       },
     );
   }

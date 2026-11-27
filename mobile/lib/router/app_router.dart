@@ -160,9 +160,8 @@ GoRouter buildAppRouter(SessionProvider session, MarketplaceApi marketplace) {
           ),
           GoRoute(
             path: '/client/shops/map',
-            builder: (context, state) => ShopsMapScreen(
-              marketplace: marketplace,
-            ),
+            builder: (context, state) =>
+                ShopsMapScreen(marketplace: marketplace),
           ),
           GoRoute(
             path: '/client/search',
@@ -246,8 +245,11 @@ GoRouter buildAppRouter(SessionProvider session, MarketplaceApi marketplace) {
           ),
           GoRoute(
             path: '/client/profile/edit',
-            builder: (context, state) =>
-                ProfileEditScreen(marketplace: marketplace, session: session),
+            builder: (context, state) => ProfileEditScreen(
+              marketplace: marketplace,
+              session: session,
+              roleContext: 'client',
+            ),
           ),
           GoRoute(
             path: '/client/payment-methods',
@@ -292,8 +294,11 @@ GoRouter buildAppRouter(SessionProvider session, MarketplaceApi marketplace) {
       ),
       GoRoute(
         path: '/vendor/profile/edit',
-        builder: (context, state) =>
-            ProfileEditScreen(marketplace: marketplace, session: session),
+        builder: (context, state) => ProfileEditScreen(
+          marketplace: marketplace,
+          session: session,
+          roleContext: 'vendor',
+        ),
       ),
       GoRoute(
         path: '/vendor/settings',
@@ -373,6 +378,7 @@ GoRouter buildAppRouter(SessionProvider session, MarketplaceApi marketplace) {
         builder: (context, state) => ProfileEditScreen(
           marketplace: marketplace,
           session: session,
+          roleContext: 'driver',
           addressLine: state.uri.queryParameters['address'],
         ),
       ),

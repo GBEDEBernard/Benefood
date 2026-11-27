@@ -14,6 +14,7 @@ use App\Models\Review;
 use App\Models\Vendor;
 use App\Models\VendorDocument;
 use App\Services\ComplaintService;
+use App\Services\IdentityDocumentService;
 use App\Services\VendorActivityService;
 use App\Services\VendorOnboardingService;
 use App\Support\Api;
@@ -54,21 +55,31 @@ class VendorController extends Controller
             'pickup_latitude' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
             'pickup_longitude' => ['sometimes', 'nullable', 'numeric', 'between:-180,180'],
             'category_id' => ['sometimes', 'nullable', 'uuid', 'exists:categories,id'],
-        ], GeoFields::rules(), GeoFields::pickupRules()));
+        ], GeoFields::rules(), GeoFields::pickupRules(), GeoFields::placeRules()));
+
+        $place = isset($data['place'])
+            ? GeoFields::normalizePlace($data['place'])
+            : null;
+        if ($place !== null) {
+            $data = array_merge($data, GeoFields::placeGeoInput($place));
+            unset($data['place']);
+        }
 
         $data = $this->withResolvedGeo($data, $request->user());
         $data['phone'] = Phone::normalize($data['phone']);
         $data['email'] = mb_strtolower(trim((string) $data['email']));
-        $vendor = $this->vendorService->onboard($request->user(), $data);
+        $vendor = $this->vendorService->onboard($request->user(), $data, $place);
 
         return Api::created(new VendorResource($vendor));
     }
 
     public function uploadDocument(Request $request): JsonResponse
     {
-        $request->validate([
+        $data = $request->validate([
             'type' => ['required', 'string', 'in:'.implode(',', VendorDocumentType::values())],
-            'document' => ['required', 'file', 'mimes:pdf,png,jpg,jpeg,webp', 'max:5120'],
+        ]);
+        $request->validate([
+            'document' => IdentityDocumentService::fileRules('vendor', (string) $data['type']),
         ]);
 
         $user = $request->user();
@@ -84,7 +95,7 @@ class VendorController extends Controller
 
         $this->authorize('manageDocuments', $vendor);
 
-        $document = $this->vendorService->submitDocument($vendor, $request->file('document'), $request->input('type'), $user);
+        $document = $this->vendorService->submitDocument($vendor, $request->file('document'), $data['type'], $user);
 
         return Api::created([
             'id' => $document->id,
@@ -121,7 +132,7 @@ class VendorController extends Controller
         $this->authorize('view', $vendor);
 
         return Api::ok(
-            $vendor->documents
+            $this->vendorService->activeDocuments($vendor)
                 ->sortBy('created_at')
                 ->map(fn (VendorDocument $document) => $this->vendorService->documentPayload($document))
                 ->values(),
@@ -132,8 +143,14 @@ class VendorController extends Controller
      * Téléchargement/consultation d'un document via URL temporaire signée.
      * Le fichier reste sur le disque privé, jamais exposé publiquement.
      */
-    public function downloadDocument(VendorDocument $document)
+    public function downloadDocument(Request $request, VendorDocument $document)
     {
+        $vendor = $document->vendor;
+
+        if ($vendor === null || $request->user()->id !== $vendor->user_id) {
+            return Api::error('Accès refusé.', 'forbidden', 403);
+        }
+
         if (! Storage::disk('private')->exists($document->file_path)) {
             return Api::error('Document introuvable.', 'not_found', 404);
         }
@@ -203,7 +220,15 @@ class VendorController extends Controller
             'hours.*.opens_at' => ['nullable', 'date_format:H:i'],
             'hours.*.closes_at' => ['nullable', 'date_format:H:i'],
             'hours.*.is_closed' => ['boolean'],
-        ], GeoFields::rules(), GeoFields::pickupRules()));
+        ], GeoFields::rules(), GeoFields::pickupRules(), GeoFields::placeRules()));
+
+        $place = isset($data['place'])
+            ? GeoFields::normalizePlace($data['place'])
+            : null;
+        if ($place !== null) {
+            $data = array_merge($data, GeoFields::placeColumns($place), GeoFields::placeGeoInput($place));
+            unset($data['place']);
+        }
 
         $data = $this->withResolvedGeo($data, $vendor);
 
@@ -242,6 +267,7 @@ class VendorController extends Controller
         $clearableGeoFields = [
             'country_id', 'division_id', 'locality_id', 'pickup_division_id',
             'pickup_locality_id', 'gps_accuracy_m', 'pickup_gps_accuracy_m', 'location_source',
+            'place_department_id', 'place_commune_id', 'place_arrondissement_id', 'place_quartier_id',
         ];
         $vendor->update(array_filter(
             $data,

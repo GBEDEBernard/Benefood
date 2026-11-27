@@ -218,6 +218,19 @@ class AuthService
 
     public function updateProfile(User $user, array $data): User
     {
+        if (isset($data['phone']) && $data['phone'] !== null) {
+            $phone = Phone::normalize((string) $data['phone']);
+            $data['phone'] = $phone;
+
+            $taken = User::where('phone', $phone)
+                ->where('id', '!=', $user->id)
+                ->exists();
+
+            if ($taken) {
+                throw new DomainException('auth.phone_taken', 'Ce numéro de téléphone est déjà utilisé.', 409);
+            }
+        }
+
         if (isset($data['email']) && $data['email'] !== null) {
             $email = mb_strtolower(trim((string) $data['email']));
             $data['email'] = $email;
@@ -233,6 +246,7 @@ class AuthService
 
         $profile = [
             'name' => $data['name'] ?? null,
+            'phone' => $data['phone'] ?? null,
             'email' => $data['email'] ?? null,
             'locale' => $data['locale'] ?? null,
         ];

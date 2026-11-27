@@ -8,7 +8,11 @@ use App\Http\Resources\UserResource;
 use App\Models\Notification;
 use App\Models\PaymentMethod;
 use App\Models\Product;
+use App\Models\User;
 use App\Services\AuthService;
+use App\Services\ClientOnboardingService;
+use App\Services\DriverOnboardingService;
+use App\Services\VendorOnboardingService;
 use App\Support\Api;
 use App\Support\GeoFields;
 use Illuminate\Http\JsonResponse;
@@ -23,7 +27,12 @@ use Laravel\Sanctum\PersonalAccessToken;
  */
 class MeController extends Controller
 {
-    public function __construct(private readonly AuthService $auth) {}
+    public function __construct(
+        private readonly AuthService $auth,
+        private readonly ClientOnboardingService $client,
+        private readonly DriverOnboardingService $driver,
+        private readonly VendorOnboardingService $vendor,
+    ) {}
 
     public function show(Request $request): JsonResponse
     {
@@ -85,16 +94,29 @@ class MeController extends Controller
     {
         $data = $request->validate(array_merge([
             'name' => ['sometimes', 'string', 'max:255'],
+            'phone' => ['sometimes', 'string', 'max:20'],
             'email' => ['sometimes', 'nullable', 'email', 'max:255'],
             'locale' => ['sometimes', 'string', 'in:fr,en,fon'],
+            'role_context' => ['sometimes', 'string', 'in:client,vendor,driver,driver-independent'],
             'latitude' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['sometimes', 'nullable', 'numeric', 'between:-180,180'],
             'adresse_texte' => ['sometimes', 'nullable', 'string'],
             'address_text' => ['sometimes', 'nullable', 'string'],
-        ], GeoFields::rules()));
+        ], array_merge(GeoFields::rules(), GeoFields::placeRules())));
 
         $user = $request->user();
-        $geo = GeoFields::resolve($data, ['current' => $user]);
+        $roleContext = $this->resolveRoleContext($user, $data['role_context'] ?? null);
+        unset($data['role_context']);
+
+        $place = isset($data['place'])
+            ? GeoFields::normalizePlace($data['place'])
+            : null;
+        unset($data['place']);
+
+        $geoInput = $place === null
+            ? $data
+            : array_merge($data, GeoFields::placeGeoInput($place));
+        $geo = GeoFields::resolve($geoInput, ['current' => $user]);
         unset($data['country_code']);
 
         if (in_array($geo['location_source'] ?? null, ['gps', 'map'], true)
@@ -104,6 +126,7 @@ class MeController extends Controller
         }
 
         $user = $this->auth->updateProfile($user, array_merge($data, $geo));
+        $this->syncRoleProfile($user, $roleContext, $place);
 
         return Api::ok(new UserResource($user->loadMissing(['roles', 'country', 'division', 'locality'])));
     }
@@ -170,7 +193,7 @@ class MeController extends Controller
             Storage::disk('public')->delete($user->avatar_path);
         }
 
-        $user->update(['avatar_path' => $path]);
+        $user->update(['avatar_path' => $path, 'avatar_is_custom' => true]);
 
         return Api::ok(new UserResource($user->fresh()->loadMissing(['roles', 'country', 'division', 'locality'])));
     }
@@ -387,6 +410,38 @@ class MeController extends Controller
             'used_at' => $coupon->used_at?->toIso8601String(),
             'is_available' => $coupon->isAvailable(),
         ])->values());
+    }
+
+    /**
+     * Le profil édité est toujours celui du contexte actif, sauf indication
+     * explicite de l'écran (les trois rôles partagent le même écran).
+     */
+    private function resolveRoleContext(User $user, ?string $roleContext): string
+    {
+        if ($roleContext !== null) {
+            return $roleContext === 'driver-independent' ? 'driver' : $roleContext;
+        }
+
+        $slug = $user->activeRoleSlug();
+
+        return match (true) {
+            $slug === 'client' => 'client',
+            $slug === 'vendor' => 'vendor',
+            $slug !== null && str_starts_with($slug, 'driver') => 'driver',
+            default => 'client',
+        };
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $place  Lieu déjà normalisé
+     */
+    private function syncRoleProfile(User $user, string $roleContext, ?array $place): void
+    {
+        match ($roleContext) {
+            'client' => $this->client->updateProfile($user, $place),
+            'vendor' => $this->vendor->updateProfile($user, $place),
+            'driver' => $this->driver->updateProfile($user, $place),
+        };
     }
 
     /**

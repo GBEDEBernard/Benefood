@@ -7,7 +7,7 @@ import '../../../../core/errors/api_exception.dart';
 import '../../../../core/services/location_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../shared/models/geo_reference.dart';
-import '../../../../shared/models/neighborhood.dart';
+import '../../../../shared/models/place_selection.dart';
 import '../../../../shared/models/vendor.dart';
 import '../../../../shared/widgets/city_area_picker.dart';
 import '../../../../shared/widgets/feedback_widgets.dart';
@@ -49,11 +49,10 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
   double? _pickupLongitude;
   GeoReferenceSelection? _geo;
   GeoReferenceSelection? _pickupGeo;
-  LocationRepository? _locations;
+  PlaceSelection? _place;
 
-  /// Quartiers du référentiel, chargés pour centrer les cartes sur le
-  /// quartier choisi et poser un repère de départ.
-  List<LocationCity> _cities = const [];
+  /// Centres des cartes : fournis par le sélecteur `/geo/*` ou, à défaut,
+  /// par les coordonnées déjà enregistrées.
   LatLng? _shopCenter;
   LatLng? _pickupCenter;
 
@@ -69,9 +68,6 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.marketplace != null) {
-      _locations = LocationRepository(api: widget.marketplace!);
-    }
     _city = TextEditingController(text: widget.vendor.city ?? '');
     _area = TextEditingController(text: widget.vendor.area ?? '');
     _address = TextEditingController(text: widget.vendor.address ?? '');
@@ -90,70 +86,18 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
     _pickupLongitude = widget.vendor.pickupLongitude ?? widget.vendor.longitude;
     _geo = widget.vendor.geo;
     _pickupGeo = widget.vendor.pickupGeo;
-    _shopPinPlaced =
-        widget.vendor.latitude != null && widget.vendor.longitude != null;
-    _pickupPinPlaced = _pickupLatitude != null && _pickupLongitude != null;
-    _loadLocations();
-  }
-
-  Future<void> _loadLocations() async {
-    final api = widget.marketplace;
-    if (api == null) {
-      return;
+    // Les coordonnées existantes servent de centre initial mais ne figent
+    // pas le repère : un choix `/geo/*` peut encore les remplacer.
+    if (_latitude != null && _longitude != null) {
+      _shopCenter = LatLng(_latitude!, _longitude!);
     }
-    try {
-      final cities = await api.locations();
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _cities = cities;
-        final center = _centerFor(_city.text.trim(), _area.text.trim());
-        if (center != null) {
-          _applyCenter(center);
-        }
-      });
-    } catch (_) {
-      // Référentiel indisponible : la carte garde son centre par défaut.
+    if (_pickupLatitude != null && _pickupLongitude != null) {
+      _pickupCenter = LatLng(_pickupLatitude!, _pickupLongitude!);
     }
   }
 
-  /// Centre du quartier choisi, sinon barycentre des quartiers connus de la
-  /// ville, sinon `null`.
-  LatLng? _centerFor(String city, String area) {
-    if (city.isEmpty) {
-      return null;
-    }
-    double? lat;
-    double? lng;
-    var count = 0;
-    for (final entry in _cities) {
-      if (entry.city != city) {
-        continue;
-      }
-      final neighborhood = entry.neighborhoodNamed(area);
-      if (area.isNotEmpty &&
-          neighborhood?.latitude != null &&
-          neighborhood?.longitude != null) {
-        return LatLng(neighborhood!.latitude!, neighborhood.longitude!);
-      }
-      for (final item in entry.neighborhoods) {
-        if (item.latitude == null || item.longitude == null) {
-          continue;
-        }
-        lat = (lat ?? 0) + item.latitude!;
-        lng = (lng ?? 0) + item.longitude!;
-        count++;
-      }
-    }
-    if (count == 0) {
-      return null;
-    }
-    return LatLng(lat! / count, lng! / count);
-  }
-
-  /// Recadre les deux cartes et pré-pose un repère au centre du quartier
-  /// quand le vendeur n'a pas encore choisi de point.
+  /// Recadre les deux cartes et pré-pose un repère au centre fourni par le
+  /// sélecteur quand le vendeur n'a pas lui-même posé son point.
   void _applyCenter(LatLng center) {
     _shopCenter = center;
     _pickupCenter = center;
@@ -174,13 +118,14 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
       _geo = selection.geo;
       _pickupGeo ??= selection.geo;
     });
-    final center = selection.latitude != null && selection.longitude != null
-        ? LatLng(selection.latitude!, selection.longitude!)
-        : _centerFor(selection.city ?? '', selection.area ?? '');
-    if (center == null) {
+    // Sans centre fourni par le sélecteur, on conserve les coordonnées
+    // déjà enregistrées : aucun repli sur un référentiel seedé.
+    if (!selection.hasCoordinates) {
       return;
     }
-    setState(() => _applyCenter(center));
+    setState(
+      () => _applyCenter(LatLng(selection.latitude!, selection.longitude!)),
+    );
   }
 
   /// Met à jour le repère et tente de le rattacher au référentiel officiel.
@@ -207,7 +152,9 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
       return;
     }
     try {
-      final place = await _locations?.reverse(latitude, longitude);
+      final place = await LocationRepository(
+        api: api,
+      ).reverse(latitude, longitude);
       if (!mounted || place == null) {
         return;
       }
@@ -299,6 +246,7 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
           deliveryInstructions: _deliveryInstructions.text,
           geo: _geo,
           pickupGeo: _pickupGeo,
+          place: _place?.copyWith(adresseComplement: _address.text.trim()),
         );
       } else {
         showToast(context, 'Aperçu démo — lancez le serveur pour enregistrer.');
@@ -351,7 +299,10 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
                       marketplace: widget.marketplace!,
                       cityController: _city,
                       areaController: _area,
+                      addressController: _address,
+                      initialPlace: _place,
                       onChanged: _onAreaSelected,
+                      onPlaceChanged: (place) => setState(() => _place = place),
                     )
                   else
                     CustomTextField(

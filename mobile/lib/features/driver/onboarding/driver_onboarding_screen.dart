@@ -9,6 +9,7 @@ import '../../../core/errors/api_exception.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../shared/models/geo_reference.dart';
+import '../../../shared/models/place_selection.dart';
 import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/app_text_field.dart';
 import '../../../shared/widgets/beninfood_header.dart';
@@ -62,6 +63,7 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
   final _city = TextEditingController();
   final _area = TextEditingController();
   GeoReferenceSelection? _geo;
+  PlaceSelection? _place;
   bool _submitting = false;
   String? _uploadingType;
 
@@ -82,6 +84,18 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
       );
       if (restored.hasReference) {
         _geo = restored;
+      }
+      // Le lieu structuré prime sur les champs libres : le backend renvoie
+      // les noms actuels du référentiel, jamais ceux d'un ancien seeder.
+      final restoredPlace = widget.profile!['place'] is Map
+          ? PlaceSelection.fromJson(
+              Map<String, dynamic>.from(widget.profile!['place'] as Map),
+            )
+          : null;
+      if (restoredPlace != null && restoredPlace.hasReference) {
+        _place = restoredPlace;
+        _city.text = restoredPlace.displayLabel;
+        _area.text = '';
       }
     }
     _restoreUploads();
@@ -126,7 +140,10 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
     if (custom != null) {
       return await custom(source);
     }
-    final file = await ImagePicker().pickImage(source: source, imageQuality: 85);
+    final file = await ImagePicker().pickImage(
+      source: source,
+      imageQuality: 85,
+    );
     return file?.readAsBytes();
   }
 
@@ -139,11 +156,16 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
     try {
       try {
         await widget.marketplace.driverOnboarding(
-        vehicle: _vehicle.text.trim(),
-        city: _city.text.trim(),
-        area: _area.text.trim(),
-        geo: _geo,
-      );
+          vehicle: _vehicle.text.trim(),
+          city: _city.text.trim(),
+          area: _area.text.trim(),
+          geo: _geo,
+          // Pas de champ adresse dans ce parcours : on renvoie le complément
+          // déjà porté par la sélection.
+          place: _place?.copyWith(
+            adresseComplement: _place?.adresseComplement ?? '',
+          ),
+        );
       } on ApiException catch (e) {
         if (!e.isConflict) {
           rethrow;
@@ -253,6 +275,8 @@ class _DriverOnboardingScreenState extends State<DriverOnboardingScreen> {
                 onSubmitVehicle: _submitVehicle,
                 onPickDocument: _pickDocument,
                 onGeoChanged: (geo) => setState(() => _geo = geo),
+                initialPlace: _place,
+                onPlaceChanged: (place) => setState(() => _place = place),
                 docLabel: _docLabel,
               ),
             ],
@@ -371,6 +395,8 @@ class _DocumentsPage extends StatelessWidget {
     required this.onSubmitVehicle,
     required this.onPickDocument,
     required this.onGeoChanged,
+    required this.initialPlace,
+    required this.onPlaceChanged,
     required this.docLabel,
   });
 
@@ -390,25 +416,27 @@ class _DocumentsPage extends StatelessWidget {
   final VoidCallback? onSubmitVehicle;
   final void Function(String type, String label) onPickDocument;
   final ValueChanged<GeoReferenceSelection?> onGeoChanged;
+  final PlaceSelection? initialPlace;
+  final ValueChanged<PlaceSelection?> onPlaceChanged;
   final String Function(String type) docLabel;
 
   IconData _statusIcon(dynamic status) => switch (status) {
-        'valid' => Icons.check_circle,
-        'invalid' => Icons.cancel,
-        _ => Icons.schedule,
-      };
+    'valid' => Icons.check_circle,
+    'invalid' => Icons.cancel,
+    _ => Icons.schedule,
+  };
 
   Color _statusColor(dynamic status) => switch (status) {
-        'valid' => Colors.green,
-        'invalid' => Colors.red,
-        _ => Colors.grey,
-      };
+    'valid' => Colors.green,
+    'invalid' => Colors.red,
+    _ => Colors.grey,
+  };
 
   String _documentStatusLabel(dynamic status) => switch (status) {
-        'valid' => 'Validé',
-        'invalid' => 'Rejeté',
-        _ => 'En vérification',
-      };
+    'valid' => 'Validé',
+    'invalid' => 'Rejeté',
+    _ => 'En vérification',
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -426,7 +454,9 @@ class _DocumentsPage extends StatelessWidget {
           Text(
             'Renseignez votre véhicule puis fournissez vos justificatifs pour '
             'être validé comme livreur Béninfood.',
-            style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
           const SizedBox(height: 12),
           AppTextField(
@@ -450,11 +480,15 @@ class _DocumentsPage extends StatelessWidget {
             cityController: city,
             areaController: area,
             enabled: !hasProfile,
+            initialPlace: initialPlace,
             onChanged: (selection) => onGeoChanged(selection.geo),
+            onPlaceChanged: onPlaceChanged,
           ),
           const SizedBox(height: 12),
           AppButton(
-            label: hasProfile ? 'Inscription enregistrée' : 'Enregistrer mon inscription',
+            label: hasProfile
+                ? 'Inscription enregistrée'
+                : 'Enregistrer mon inscription',
             icon: Icons.person_add_alt,
             enabled: !hasProfile,
             onPressed: onSubmitVehicle,
@@ -464,8 +498,12 @@ class _DocumentsPage extends StatelessWidget {
           Text('Documents justificatifs', style: theme.textTheme.titleSmall),
           const SizedBox(height: 4),
           Text(
-            hasProfile ? 'Photo ou numérisation, format JPG ou PNG.' : 'Enregistrez d\'abord votre inscription pour envoyer vos documents.',
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            hasProfile
+                ? 'Photo ou numérisation, format JPG ou PNG.'
+                : 'Enregistrez d\'abord votre inscription pour envoyer vos documents.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
           const SizedBox(height: 8),
           for (final (type, label) in docTypes) ...[
@@ -489,14 +527,28 @@ class _DocumentsPage extends StatelessWidget {
                   final docStatus = doc['status'];
                   final reason = doc['reason'];
                   return ListTile(
-                    leading: Icon(_statusIcon(docStatus), color: _statusColor(docStatus)),
-                    title: Text(docLabel(doc['type'] is String ? doc['type'] as String : '')),
-                    subtitle: Text([
-                      _documentStatusLabel(docStatus),
-                      if (reason is String && reason.isNotEmpty) ' · $reason',
-                    ].join()),
+                    leading: Icon(
+                      _statusIcon(docStatus),
+                      color: _statusColor(docStatus),
+                    ),
+                    title: Text(
+                      docLabel(
+                        doc['type'] is String ? doc['type'] as String : '',
+                      ),
+                    ),
+                    subtitle: Text(
+                      [
+                        _documentStatusLabel(docStatus),
+                        if (reason is String && reason.isNotEmpty) ' · $reason',
+                      ].join(),
+                    ),
                     trailing: Text(
-                      formatDate(doc['created_at'] is String ? doc['created_at'] as String : null, fallback: ''),
+                      formatDate(
+                        doc['created_at'] is String
+                            ? doc['created_at'] as String
+                            : null,
+                        fallback: '',
+                      ),
                       style: theme.textTheme.bodySmall,
                     ),
                   );
@@ -530,19 +582,31 @@ class _DocumentsPage extends StatelessWidget {
             CircleAvatar(
               radius: 26,
               backgroundColor: theme.colorScheme.primaryContainer,
-              child: Icon(Icons.delivery_dining, color: theme.colorScheme.primary),
+              child: Icon(
+                Icons.delivery_dining,
+                color: theme.colorScheme.primary,
+              ),
             ),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Espace livreur', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  Text(
+                    'Espace livreur',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
                   const SizedBox(height: 6),
                   if (palette != null)
                     StatusBadge(label: palette.$1, color: palette.$2)
                   else
-                    const StatusBadge(label: 'Inscription à compléter', color: Colors.blueGrey),
+                    const StatusBadge(
+                      label: 'Inscription à compléter',
+                      color: Colors.blueGrey,
+                    ),
                 ],
               ),
             ),
@@ -584,12 +648,17 @@ class _DocumentTile extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(
+                    title,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   const SizedBox(height: 2),
                   Text(
                     done ? 'Document transmis' : 'Format JPG ou PNG',
                     style: theme.textTheme.bodySmall?.copyWith(
-                      color: done ? AppColors.green : theme.colorScheme.onSurfaceVariant,
+                      color: done
+                          ? AppColors.green
+                          : theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -604,12 +673,20 @@ class _DocumentTile extends StatelessWidget {
             else if (done && preview != null)
               ClipRRect(
                 borderRadius: BorderRadius.circular(6),
-                child: Image.memory(preview!, width: 36, height: 36, fit: BoxFit.cover),
+                child: Image.memory(
+                  preview!,
+                  width: 36,
+                  height: 36,
+                  fit: BoxFit.cover,
+                ),
               )
             else if (done)
               const Icon(Icons.check_circle, color: AppColors.green, size: 26)
             else
-              TextButton(onPressed: enabled ? onPick : null, child: Text(context.tr('Ajouter'))),
+              TextButton(
+                onPressed: enabled ? onPick : null,
+                child: Text(context.tr('Ajouter')),
+              ),
           ],
         ),
       ),
