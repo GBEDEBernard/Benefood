@@ -20,6 +20,8 @@ class GeoReferenceApiTest extends TestCase
 
     private GeoDivision $cotonou;
 
+    private GeoDivision $arrondissement;
+
     private GeoLocality $cadjehoun;
 
     protected function setUp(): void
@@ -54,7 +56,7 @@ class GeoReferenceApiTest extends TestCase
             'name_normalized' => 'cotonou',
         ]);
 
-        $arrondissement = GeoDivision::factory()->create([
+        $this->arrondissement = GeoDivision::factory()->create([
             'country_id' => $this->country->id,
             'parent_id' => $this->cotonou->id,
             'level' => 'arrondissement',
@@ -77,7 +79,7 @@ class GeoReferenceApiTest extends TestCase
 
         $this->cadjehoun = GeoLocality::factory()->create([
             'country_id' => $this->country->id,
-            'division_id' => $arrondissement->id,
+            'division_id' => $this->arrondissement->id,
             'source_key' => 'X434101Y703242',
             'code' => 'X434101Y703242',
             'name' => 'Cadjèhoun-Gare',
@@ -96,6 +98,17 @@ class GeoReferenceApiTest extends TestCase
             ->assertJsonPath('data.0.code', 'BJ')
             ->assertJsonPath('data.0.source', 'IGN Bénin')
             ->assertJsonPath('data.0.hierarchy.1.slug', 'commune');
+    }
+
+    public function test_countries_stay_ok_after_cache_is_written(): void
+    {
+        $this->getJson('/api/v1/geo/countries')->assertOk();
+
+        // La seconde réponse sert le cache : elle ne doit jamais devenir 500
+        // à cause d'une Eloquent Collection sérialisée puis désérialisée.
+        $this->getJson('/api/v1/geo/countries')
+            ->assertOk()
+            ->assertJsonPath('data.0.code', 'BJ');
     }
 
     public function test_divisions_can_be_filtered_for_cascading_selects(): void
@@ -131,8 +144,12 @@ class GeoReferenceApiTest extends TestCase
         $response->assertOk()
             ->assertJsonPath('data.provider', 'local')
             ->assertJsonPath('data.locality', $this->cadjehoun->id)
-            ->assertJsonPath('data.division', $this->cotonou->children()->first()?->id)
+            ->assertJsonPath('data.division', $this->arrondissement->id)
             ->assertJsonPath('data.components.commune', 'Cotonou')
+            ->assertJsonPath('data.components.commune_id', $this->cotonou->id)
+            ->assertJsonPath('data.components.department_id', $this->littoral->id)
+            ->assertJsonPath('data.components.arrondissement_id', $this->arrondissement->id)
+            ->assertJsonPath('data.components.country_id', $this->country->id)
             ->assertJsonPath('data.source', 'IGN Bénin');
     }
 }

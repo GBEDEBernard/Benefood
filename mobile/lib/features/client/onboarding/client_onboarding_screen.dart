@@ -7,6 +7,7 @@ import '../../../core/data/marketplace_api.dart';
 import '../../../core/errors/api_exception.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/models/geo_reference.dart';
+import '../../../shared/models/place_selection.dart';
 import '../../../shared/models/user.dart';
 import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/beninfood_header.dart';
@@ -19,7 +20,12 @@ import '../../../core/i18n/app_localizations.dart';
 /// Sélecteur d'images injectable (tests).
 typedef ClientImagePicker = Future<Uint8List?> Function(ImageSource source);
 
-typedef _ClientDoc = (String type, String title, String subtitle, IconData icon);
+typedef _ClientDoc = (
+  String type,
+  String title,
+  String subtitle,
+  IconData icon,
+);
 
 /// Onboarding du compte client (J19) : écran de bienvenue puis dossier
 /// d'identification (coordonnées + carte CIP/biométrique + domicile).
@@ -48,9 +54,24 @@ class ClientOnboardingScreen extends StatefulWidget {
 
 class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
   static const List<_ClientDoc> _docTypes = [
-    ('id_card', 'Carte CIP ou biométrique', 'Recto/verso, photo nette', Icons.badge_outlined),
-    ('proof_of_address', 'Justificatif de domicile', 'Facture, quittance ou attestation', Icons.home_work_outlined),
-    ('selfie', 'Photo du titulaire (optionnel)', 'Un selfie récent', Icons.account_circle_outlined),
+    (
+      'id_card',
+      'Carte CIP ou biométrique',
+      'Recto/verso, photo nette',
+      Icons.badge_outlined,
+    ),
+    (
+      'proof_of_address',
+      'Justificatif de domicile',
+      'Facture, quittance ou attestation',
+      Icons.home_work_outlined,
+    ),
+    (
+      'selfie',
+      'Photo du titulaire (optionnel)',
+      'Un selfie récent',
+      Icons.account_circle_outlined,
+    ),
   ];
 
   static const List<String> _requiredTypes = ['id_card', 'proof_of_address'];
@@ -63,6 +84,7 @@ class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
   final _area = TextEditingController();
   final _address = TextEditingController();
   GeoReferenceSelection? _geo;
+  PlaceSelection? _place;
 
   bool _profileCreated = false;
   bool _submitting = false;
@@ -113,12 +135,30 @@ class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
         _phone.text = (profile['phone'] as String?)?.isNotEmpty == true
             ? profile['phone'] as String
             : _phone.text;
-        _city.text = profile['city'] as String? ?? '';
-        _area.text = profile['area'] as String? ?? '';
-        _address.text = profile['address'] as String? ?? '';
         final restoredGeo = GeoReferenceSelection.fromApiPayload(profile);
         if (restoredGeo.hasReference) {
           _geo = restoredGeo;
+        }
+
+        // Le lieu structuré prime sur les champs libres : le backend renvoie
+        // les noms actuels du référentiel, jamais ceux d'un ancien seeder.
+        final restoredPlace = profile['place'] is Map
+            ? PlaceSelection.fromJson(
+                Map<String, dynamic>.from(profile['place'] as Map),
+              )
+            : null;
+        if (restoredPlace != null && restoredPlace.hasReference) {
+          final restoredAddress = restoredPlace.adresseComplement?.trim() ?? '';
+          _place = restoredPlace;
+          _city.text = restoredPlace.displayLabel;
+          _area.text = '';
+          _address.text = restoredAddress.isNotEmpty
+              ? restoredAddress
+              : profile['address'] as String? ?? '';
+        } else {
+          _city.text = profile['city'] as String? ?? '';
+          _area.text = profile['area'] as String? ?? '';
+          _address.text = profile['address'] as String? ?? '';
         }
         _profileCreated = true;
       }
@@ -165,16 +205,24 @@ class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
           children: [
             const Padding(
               padding: EdgeInsets.fromLTRB(24, 18, 24, 6),
-              child: Text('Ajouter un document',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              child: Text(
+                'Ajouter un document',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
             ),
             ListTile(
-              leading: const Icon(Icons.photo_camera_outlined, color: AppColors.orange),
+              leading: const Icon(
+                Icons.photo_camera_outlined,
+                color: AppColors.orange,
+              ),
               title: Text(context.tr('Prendre une photo')),
               onTap: () => Navigator.pop(sheetContext, ImageSource.camera),
             ),
             ListTile(
-              leading: const Icon(Icons.photo_library_outlined, color: AppColors.orange),
+              leading: const Icon(
+                Icons.photo_library_outlined,
+                color: AppColors.orange,
+              ),
               title: Text(context.tr('Choisir dans la galerie')),
               onTap: () => Navigator.pop(sheetContext, ImageSource.gallery),
             ),
@@ -194,7 +242,10 @@ class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
       return await custom(source);
     }
     try {
-      final file = await ImagePicker().pickImage(source: source, imageQuality: 85);
+      final file = await ImagePicker().pickImage(
+        source: source,
+        imageQuality: 85,
+      );
       return await file?.readAsBytes();
     } catch (_) {
       if (mounted) {
@@ -221,11 +272,19 @@ class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
 
   Future<void> _createProfile() async {
     if (_name.text.trim().isEmpty || _phone.text.trim().isEmpty) {
-      showToast(context, 'Renseignez votre nom et votre téléphone.', isError: true);
+      showToast(
+        context,
+        'Renseignez votre nom et votre téléphone.',
+        isError: true,
+      );
       return;
     }
     if (_address.text.trim().isEmpty || _city.text.trim().isEmpty) {
-      showToast(context, 'Renseignez votre ville et votre adresse.', isError: true);
+      showToast(
+        context,
+        'Renseignez votre ville et votre adresse.',
+        isError: true,
+      );
       return;
     }
 
@@ -238,6 +297,7 @@ class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
         city: _city.text.trim(),
         area: _area.text.trim(),
         geo: _geo,
+        place: _place?.copyWith(adresseComplement: _address.text.trim()),
       );
       if (mounted) {
         setState(() => _profileCreated = true);
@@ -257,7 +317,11 @@ class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
       return;
     }
     if (!_profileCreated) {
-      showToast(context, "Enregistrez d'abord vos informations.", isError: true);
+      showToast(
+        context,
+        "Enregistrez d'abord vos informations.",
+        isError: true,
+      );
       return;
     }
     final source = await _askImageSource();
@@ -290,8 +354,9 @@ class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
   }
 
   Future<void> _finish() async {
-    final missing =
-        _requiredTypes.where((type) => !_uploadedTypes.contains(type)).length;
+    final missing = _requiredTypes
+        .where((type) => !_uploadedTypes.contains(type))
+        .length;
     if (missing > 0) {
       showToast(
         context,
@@ -323,31 +388,33 @@ class _ClientOnboardingScreenState extends State<ClientOnboardingScreen> {
             BeninfoodAppBar(api: widget.marketplace),
             Expanded(
               child: PageView(
-          controller: _pageController,
-          physics: const NeverScrollableScrollPhysics(),
-          children: [
-            _WelcomePage(onStart: () => _goTo(1)),
-            _DocumentsPage(
-              marketplace: widget.marketplace,
-              name: _name,
-              phone: _phone,
-              city: _city,
-              area: _area,
-              address: _address,
-              profileCreated: _profileCreated,
-              submitting: _submitting,
-              uploadingType: _uploadingType,
-              uploadedTypes: _uploadedTypes,
-              previews: _previews,
-              docTypes: _docTypes,
-              requiredTypes: _requiredTypes,
-              onBack: () => _goTo(0),
-              onCreateProfile: _createProfile,
-              onPickDocument: _pickDocument,
-              onGeoChanged: (geo) => setState(() => _geo = geo),
-              onFinish: _finish,
-            ),
-          ],
+                controller: _pageController,
+                physics: const NeverScrollableScrollPhysics(),
+                children: [
+                  _WelcomePage(onStart: () => _goTo(1)),
+                  _DocumentsPage(
+                    marketplace: widget.marketplace,
+                    name: _name,
+                    phone: _phone,
+                    city: _city,
+                    area: _area,
+                    address: _address,
+                    initialPlace: _place,
+                    profileCreated: _profileCreated,
+                    submitting: _submitting,
+                    uploadingType: _uploadingType,
+                    uploadedTypes: _uploadedTypes,
+                    previews: _previews,
+                    docTypes: _docTypes,
+                    requiredTypes: _requiredTypes,
+                    onBack: () => _goTo(0),
+                    onCreateProfile: _createProfile,
+                    onPickDocument: _pickDocument,
+                    onGeoChanged: (geo) => setState(() => _geo = geo),
+                    onPlaceChanged: (place) => setState(() => _place = place),
+                    onFinish: _finish,
+                  ),
+                ],
               ),
             ),
           ],
@@ -396,8 +463,14 @@ class _WelcomePage extends StatelessWidget {
                           ),
                           children: const [
                             TextSpan(text: 'Bienvenue chez '),
-                            TextSpan(text: 'Bénin', style: TextStyle(color: AppColors.green)),
-                            TextSpan(text: 'food', style: TextStyle(color: AppColors.orange)),
+                            TextSpan(
+                              text: 'Bénin',
+                              style: TextStyle(color: AppColors.green),
+                            ),
+                            TextSpan(
+                              text: 'food',
+                              style: TextStyle(color: AppColors.orange),
+                            ),
                           ],
                         ),
                         textAlign: TextAlign.center,
@@ -417,7 +490,11 @@ class _WelcomePage extends StatelessWidget {
                       for (final benefit in _benefits) ...[
                         Row(
                           children: [
-                            const Icon(Icons.check_circle, size: 22, color: AppColors.green),
+                            const Icon(
+                              Icons.check_circle,
+                              size: 22,
+                              color: AppColors.green,
+                            ),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
@@ -459,6 +536,7 @@ class _DocumentsPage extends StatelessWidget {
     required this.city,
     required this.area,
     required this.address,
+    required this.initialPlace,
     required this.profileCreated,
     required this.submitting,
     required this.uploadingType,
@@ -470,6 +548,7 @@ class _DocumentsPage extends StatelessWidget {
     required this.onCreateProfile,
     required this.onPickDocument,
     required this.onGeoChanged,
+    required this.onPlaceChanged,
     required this.onFinish,
   });
 
@@ -479,6 +558,7 @@ class _DocumentsPage extends StatelessWidget {
   final TextEditingController city;
   final TextEditingController area;
   final TextEditingController address;
+  final PlaceSelection? initialPlace;
   final bool profileCreated;
   final bool submitting;
   final String? uploadingType;
@@ -490,13 +570,15 @@ class _DocumentsPage extends StatelessWidget {
   final VoidCallback onCreateProfile;
   final ValueChanged<String> onPickDocument;
   final ValueChanged<GeoReferenceSelection?> onGeoChanged;
+  final ValueChanged<PlaceSelection?> onPlaceChanged;
   final VoidCallback onFinish;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final allRequiredDone =
-        requiredTypes.every((type) => uploadedTypes.contains(type));
+    final allRequiredDone = requiredTypes.every(
+      (type) => uploadedTypes.contains(type),
+    );
 
     return Column(
       children: [
@@ -504,10 +586,7 @@ class _DocumentsPage extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(8, 8, 16, 0),
           child: Row(
             children: [
-              IconButton(
-                onPressed: onBack,
-                icon: const Icon(Icons.arrow_back),
-              ),
+              IconButton(onPressed: onBack, icon: const Icon(Icons.arrow_back)),
               const Expanded(
                 child: Text(
                   'Activation du compte',
@@ -542,8 +621,13 @@ class _DocumentsPage extends StatelessWidget {
                 marketplace: marketplace,
                 cityController: city,
                 areaController: area,
+                addressController: address,
+                initialPlace: initialPlace,
                 enabled: !profileCreated,
-                onChanged: (selection) => onGeoChanged(selection.geo),
+                onChanged: (selection) {
+                  onGeoChanged(selection.geo);
+                  onPlaceChanged(selection.place);
+                },
               ),
               const SizedBox(height: 12),
               AppTextField(
@@ -563,12 +647,19 @@ class _DocumentsPage extends StatelessWidget {
               else
                 Row(
                   children: const [
-                    Icon(Icons.verified_outlined, size: 18, color: AppColors.green),
+                    Icon(
+                      Icons.verified_outlined,
+                      size: 18,
+                      color: AppColors.green,
+                    ),
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Informations enregistrées.',
-                        style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                        style: TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 13,
+                        ),
                       ),
                     ),
                   ],
@@ -578,7 +669,9 @@ class _DocumentsPage extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 'Carte CIP ou biométrique et justificatif de domicile obligatoires.',
-                style: theme.textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: AppColors.textSecondary,
+                ),
               ),
               const SizedBox(height: 12),
               for (final doc in docTypes) ...[
@@ -662,7 +755,8 @@ class _DocumentTile extends StatelessWidget {
               width: 56,
               height: 56,
               decoration: BoxDecoration(
-                color: (uploaded ? AppColors.green : AppColors.orange).withValues(alpha: 0.1),
+                color: (uploaded ? AppColors.green : AppColors.orange)
+                    .withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(12),
               ),
               clipBehavior: Clip.antiAlias,
@@ -681,19 +775,30 @@ class _DocumentTile extends StatelessWidget {
                   Row(
                     children: [
                       Flexible(
-                        child: Text(title,
-                            style: const TextStyle(fontWeight: FontWeight.w600)),
+                        child: Text(
+                          title,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
                       ),
                       if (required) ...[
                         const SizedBox(width: 6),
-                        Text('*', style: TextStyle(color: AppColors.red, fontWeight: FontWeight.bold)),
+                        Text(
+                          '*',
+                          style: TextStyle(
+                            color: AppColors.red,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                       ],
                     ],
                   ),
                   const SizedBox(height: 2),
-                  Text(subtitle,
-                      style: theme.textTheme.bodySmall
-                          ?.copyWith(color: AppColors.textSecondary)),
+                  Text(
+                    subtitle,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
                 ],
               ),
             ),

@@ -21,6 +21,8 @@ class DatabaseSeeder extends Seeder
             CategoriesSeeder::class,
             NotificationTemplatesSeeder::class,
             AdminDashboardSeeder::class,
+            ShopDataSeeder::class,
+            ProfileDemoSeeder::class,
 
         ]);
 

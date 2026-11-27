@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../../../../core/data/location_repository.dart';
 import '../../../../core/data/marketplace_api.dart';
 import '../../../../core/errors/api_exception.dart';
 import '../../../../core/services/location_service.dart';
@@ -19,7 +20,11 @@ import '../../../../core/i18n/app_localizations.dart';
 /// Gestion des adresses de la boutique : adresse publique, point de retrait
 /// utilisé par les livreurs et informations complémentaires.
 class ShopAddressEditScreen extends StatefulWidget {
-  const ShopAddressEditScreen({super.key, required this.vendor, this.marketplace});
+  const ShopAddressEditScreen({
+    super.key,
+    required this.vendor,
+    this.marketplace,
+  });
 
   final Vendor vendor;
   final MarketplaceApi? marketplace;
@@ -44,6 +49,7 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
   double? _pickupLongitude;
   GeoReferenceSelection? _geo;
   GeoReferenceSelection? _pickupGeo;
+  LocationRepository? _locations;
 
   /// Quartiers du référentiel, chargés pour centrer les cartes sur le
   /// quartier choisi et poser un repère de départ.
@@ -63,19 +69,29 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.marketplace != null) {
+      _locations = LocationRepository(api: widget.marketplace!);
+    }
     _city = TextEditingController(text: widget.vendor.city ?? '');
     _area = TextEditingController(text: widget.vendor.area ?? '');
     _address = TextEditingController(text: widget.vendor.address ?? '');
-    _pickupLandmark = TextEditingController(text: widget.vendor.pickupLandmark ?? '');
-    _pickupAddress = TextEditingController(text: widget.vendor.pickupAddress ?? '');
-    _deliveryInstructions = TextEditingController(text: widget.vendor.deliveryInstructions ?? '');
+    _pickupLandmark = TextEditingController(
+      text: widget.vendor.pickupLandmark ?? '',
+    );
+    _pickupAddress = TextEditingController(
+      text: widget.vendor.pickupAddress ?? '',
+    );
+    _deliveryInstructions = TextEditingController(
+      text: widget.vendor.deliveryInstructions ?? '',
+    );
     _latitude = widget.vendor.latitude;
     _longitude = widget.vendor.longitude;
     _pickupLatitude = widget.vendor.pickupLatitude ?? widget.vendor.latitude;
     _pickupLongitude = widget.vendor.pickupLongitude ?? widget.vendor.longitude;
     _geo = widget.vendor.geo;
     _pickupGeo = widget.vendor.pickupGeo;
-    _shopPinPlaced = widget.vendor.latitude != null && widget.vendor.longitude != null;
+    _shopPinPlaced =
+        widget.vendor.latitude != null && widget.vendor.longitude != null;
     _pickupPinPlaced = _pickupLatitude != null && _pickupLongitude != null;
     _loadLocations();
   }
@@ -168,7 +184,11 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
   }
 
   /// Met à jour le repère et tente de le rattacher au référentiel officiel.
-  Future<void> _applyPoint(double latitude, double longitude, {required bool pickup}) async {
+  Future<void> _applyPoint(
+    double latitude,
+    double longitude, {
+    required bool pickup,
+  }) async {
     setState(() {
       if (pickup) {
         _pickupLatitude = latitude;
@@ -187,7 +207,7 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
       return;
     }
     try {
-      final place = await api.geoReverse(latitude, longitude);
+      final place = await _locations?.reverse(latitude, longitude);
       if (!mounted || place == null) {
         return;
       }
@@ -423,7 +443,8 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
                         ? LatLng(_pickupLatitude!, _pickupLongitude!)
                         : null,
                     initialCenter: _pickupCenter,
-                    instruction: 'Touchez la carte pour placer le point de retrait',
+                    instruction:
+                        'Touchez la carte pour placer le point de retrait',
                     onLocate: () => _locate(pickup: true),
                     locating: _locatingPickup,
                     onChanged: (point) => _applyPoint(

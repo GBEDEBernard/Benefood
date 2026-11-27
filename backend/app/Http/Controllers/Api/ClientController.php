@@ -30,13 +30,19 @@ class ClientController extends Controller
             'area' => ['sometimes', 'nullable', 'string', 'max:120'],
             'latitude' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['sometimes', 'nullable', 'numeric', 'between:-180,180'],
-        ], GeoFields::rules()));
+        ], array_merge(GeoFields::rules(), GeoFields::placeRules())));
 
         $user = $request->user();
-        $geo = GeoFields::resolve($data, ['current' => $user]);
+        $place = isset($data['place'])
+            ? GeoFields::normalizePlace($data['place'])
+            : null;
+        $geoInput = $place === null
+            ? $data
+            : array_merge($data, GeoFields::placeGeoInput($place));
+        $geo = GeoFields::resolve($geoInput, ['current' => $user]);
         unset($data['country_code']);
 
-        $profile = $this->clientService->onboard($user, $data);
+        $profile = $this->clientService->onboard($user, $data, $place);
 
         if ($geo !== []) {
             if (in_array($geo['location_source'] ?? null, ['gps', 'map'], true)
@@ -51,6 +57,7 @@ class ClientController extends Controller
             'id' => $profile->id,
             'status' => $profile->status,
             'geo' => GeoFields::payload($user->fresh()->loadMissing(['country', 'division', 'locality'])),
+            'place' => $place ?? GeoFields::placePayload($profile),
         ]);
     }
 

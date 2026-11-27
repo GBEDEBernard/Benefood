@@ -109,7 +109,11 @@ class ErrorState extends StatelessWidget {
       message.startsWith('Le serveur met trop de temps');
 }
 
-/// Chargement en squelette animé (J24 §2).
+/// Chargement en squelette (J24 §2).
+///
+/// Chaque bloc contient des barres neutres, jamais de `CircularProgressIndicator` :
+/// un spinner par ligne produisait une succession d'arcs orange et de zones
+/// vides qui faisait croire à une liste dupliquée.
 ///
 /// `shrinkWrap` permet de l'utiliser à l'intérieur d'un autre scrollable
 /// (viewport imbriqué sans hauteur bornée → erreur « unbounded height »).
@@ -132,17 +136,44 @@ class ListSkeleton extends StatelessWidget {
       physics: const NeverScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       itemCount: itemCount,
-      itemBuilder: (context, index) => Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: Container(
-          height: itemHeight,
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-            borderRadius: BorderRadius.circular(16),
+      itemBuilder: (context, index) {
+        final colors = Theme.of(context).colorScheme;
+        final bar = colors.onSurface.withValues(alpha: 0.08);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Container(
+            height: itemHeight,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHighest.withValues(alpha: 0.5),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  height: 12,
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: bar,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  height: 10,
+                  width: 120,
+                  decoration: BoxDecoration(
+                    color: bar,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                ),
+              ],
+            ),
           ),
-          child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-        ),
-      ),
+        );
+      },
     );
   }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../../../core/data/location_repository.dart';
 import '../../../core/data/marketplace_api.dart';
 import '../../../core/errors/api_exception.dart';
 import '../../../core/navigation/notification_router.dart';
@@ -91,6 +92,14 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
 
   String? _favoriteDriverId;
   String? _favoriteDriverName;
+
+  late final LocationRepository _locations;
+
+  @override
+  void initState() {
+    super.initState();
+    _locations = LocationRepository(api: widget.marketplace);
+  }
 
   @override
   void dispose() {
@@ -258,7 +267,11 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
   }
 
   /// Attache le repère posé sur la carte à la hiérarchie officielle IGN.
-  Future<void> _onMapPoint(double latitude, double longitude, {required bool pickup}) async {
+  Future<void> _onMapPoint(
+    double latitude,
+    double longitude, {
+    required bool pickup,
+  }) async {
     final reference = await _reverseReference(
       latitude: latitude,
       longitude: longitude,
@@ -289,7 +302,7 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
     DateTime? recordedAt,
   }) async {
     try {
-      final place = await widget.marketplace.geoReverse(latitude, longitude);
+      final place = await _locations.reverse(latitude, longitude);
       final base = place?.toSelection(null, source: source);
       if (base == null) {
         return null;
@@ -699,11 +712,8 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
                   : null,
               height: 190,
               instruction: 'Touchez la carte pour placer le ramassage',
-              onChanged: (point) => _onMapPoint(
-                point.latitude,
-                point.longitude,
-                pickup: true,
-              ),
+              onChanged: (point) =>
+                  _onMapPoint(point.latitude, point.longitude, pickup: true),
             ),
             _gpsStrip(
               latitude: _pickupLatitude,
@@ -796,11 +806,8 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
                     : null,
                 height: 190,
                 instruction: 'Touchez la carte pour placer la livraison',
-                onChanged: (point) => _onMapPoint(
-                  point.latitude,
-                  point.longitude,
-                  pickup: false,
-                ),
+                onChanged: (point) =>
+                    _onMapPoint(point.latitude, point.longitude, pickup: false),
               ),
               _gpsStrip(
                 latitude: _dropoffLatitude,
@@ -1647,7 +1654,10 @@ class _QuoteCard extends StatelessWidget {
           _QuoteLine(label: context.tr('Frais de livraison'), amount: fee),
           if (creationFee > 0) ...[
             const SizedBox(height: 8),
-            _QuoteLine(label: context.tr('Frais de création'), amount: creationFee),
+            _QuoteLine(
+              label: context.tr('Frais de création'),
+              amount: creationFee,
+            ),
           ],
           if (approachFee > 0) ...[
             const SizedBox(height: 8),

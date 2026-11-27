@@ -27,21 +27,21 @@ class GeoCountry {
   final String? dataUpdatedAt;
 
   factory GeoCountry.fromJson(Map<String, dynamic> json) => GeoCountry(
-        id: _s(json['id']),
-        code: _s(json['code']).toUpperCase(),
-        name: _s(json['name']),
-        officialName: _sOrNull(json['official_name']),
-        hierarchy: (json['hierarchy'] is List)
-            ? (json['hierarchy'] as List)
-                .whereType<Map<String, dynamic>>()
-                .map(GeoLevel.fromJson)
-                .toList(growable: false)
-            : const [],
-        localityLabel: _sOrNull(json['locality_label']),
-        source: _sOrNull(json['source']),
-        sourceUrl: _sOrNull(json['source_url']),
-        dataUpdatedAt: _sOrNull(json['data_updated_at']),
-      );
+    id: _stringId(json['id']) ?? '',
+    code: _s(json['code']).toUpperCase(),
+    name: _s(json['name']),
+    officialName: _sOrNull(json['official_name']),
+    hierarchy: (json['hierarchy'] is List)
+        ? (json['hierarchy'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(GeoLevel.fromJson)
+              .toList(growable: false)
+        : const [],
+    localityLabel: _sOrNull(json['locality_label']),
+    source: _sOrNull(json['source']),
+    sourceUrl: _sOrNull(json['source_url']),
+    dataUpdatedAt: _sOrNull(json['data_updated_at']),
+  );
 }
 
 /// Niveau administratif configurable d'un pays (`department`, `commune`…).
@@ -53,10 +53,10 @@ class GeoLevel {
   final String? plural;
 
   factory GeoLevel.fromJson(Map<String, dynamic> json) => GeoLevel(
-        slug: _s(json['slug']),
-        label: _s(json['label']),
-        plural: _sOrNull(json['plural']),
-      );
+    slug: _s(json['slug']),
+    label: _s(json['label']),
+    plural: _sOrNull(json['plural']),
+  );
 }
 
 /// Subdivision administrative (département, commune, arrondissement…).
@@ -94,22 +94,28 @@ class GeoDivision {
   String get display => label ?? path.join(' › ');
 
   factory GeoDivision.fromJson(Map<String, dynamic> json) => GeoDivision(
-        id: _s(json['id']),
-        countryId: _s(json['country_id']),
-        parentId: _sOrNull(json['parent_id']),
-        level: _s(json['level']),
-        code: _s(json['code']),
-        name: _s(json['name']),
-        path: (json['path'] is List)
-            ? (json['path'] as List).map((e) => e.toString()).toList(growable: false)
-            : const [],
-        label: _sOrNull(json['label']),
-        latitude: _d(json['center'] is Map ? json['center']['latitude'] : json['latitude']),
-        longitude: _d(json['center'] is Map ? json['center']['longitude'] : json['longitude']),
-        source: _sOrNull(json['source']),
-        sourceUrl: _sOrNull(json['source_url']),
-        dataUpdatedAt: _sOrNull(json['data_updated_at']),
-      );
+    id: _stringId(json['id']) ?? '',
+    countryId: _stringId(json['country_id']) ?? '',
+    parentId: _stringId(json['parent_id']),
+    level: _s(json['level']),
+    code: _sOrNull(json['code']) ?? '',
+    name: _s(json['name']),
+    path: (json['path'] is List)
+        ? (json['path'] as List)
+              .map((e) => e.toString())
+              .toList(growable: false)
+        : const [],
+    label: _sOrNull(json['label']),
+    latitude: _d(
+      json['center'] is Map ? json['center']['latitude'] : json['latitude'],
+    ),
+    longitude: _d(
+      json['center'] is Map ? json['center']['longitude'] : json['longitude'],
+    ),
+    source: _sOrNull(json['source']),
+    sourceUrl: _sOrNull(json['source_url']),
+    dataUpdatedAt: _sOrNull(json['data_updated_at']),
+  );
 }
 
 /// Localité officielle : village, quartier, hameau ou ville.
@@ -147,20 +153,20 @@ class GeoLocality {
   String get display => label ?? name;
 
   factory GeoLocality.fromJson(Map<String, dynamic> json) => GeoLocality(
-        id: _s(json['id']),
-        countryId: _s(json['country_id']),
-        divisionId: _s(json['division_id']),
-        code: _s(json['code']),
-        name: _s(json['name']),
-        kind: _sOrNull(json['kind']),
-        administrativeStatus: _sOrNull(json['administrative_status']),
-        label: _sOrNull(json['label']),
-        latitude: _d(json['latitude']),
-        longitude: _d(json['longitude']),
-        source: _sOrNull(json['source']),
-        sourceUrl: _sOrNull(json['source_url']),
-        dataUpdatedAt: _sOrNull(json['data_updated_at']),
-      );
+    id: _stringId(json['id']) ?? '',
+    countryId: _stringId(json['country_id']) ?? '',
+    divisionId: _stringId(json['division_id']) ?? '',
+    code: _sOrNull(json['code']) ?? '',
+    name: _s(json['name']),
+    kind: _sOrNull(json['kind']),
+    administrativeStatus: _sOrNull(json['administrative_status']),
+    label: _sOrNull(json['label']),
+    latitude: _d(json['latitude']),
+    longitude: _d(json['longitude']),
+    source: _sOrNull(json['source']),
+    sourceUrl: _sOrNull(json['source_url']),
+    dataUpdatedAt: _sOrNull(json['data_updated_at']),
+  );
 }
 
 /// Résultat de recherche ou de géocodage (localité ou subdivision).
@@ -203,29 +209,35 @@ class GeoPlace {
 
   bool get isLocality => kind == 'locality';
 
+  /// Identifiant du niveau administratif (`department`, `commune`…) tel que
+  /// fourni par le référentiel serveur dans `components`.
+  String? componentId(String level) => components['${level}_id'];
+
   factory GeoPlace.fromJson(Map<String, dynamic> json) => GeoPlace(
-        kind: _s(json['kind']),
-        id: _s(json['id']),
-        name: _s(json['name']),
-        label: _sOrNull(json['label']),
-        level: _sOrNull(json['level']),
-        localityKind: _sOrNull(json['locality_kind']),
-        code: _sOrNull(json['code']),
-        path: (json['path'] is List)
-            ? (json['path'] as List).map((e) => e.toString()).toList(growable: false)
-            : const [],
-        latitude: _d(json['latitude']),
-        longitude: _d(json['longitude']),
-        components: (json['components'] is Map)
-            ? (json['components'] as Map).map(
-                (key, value) => MapEntry(key.toString(), value?.toString()),
-              )
-            : const {},
-        provider: _sOrNull(json['provider']),
-        source: _sOrNull(json['source']),
-        sourceUrl: _sOrNull(json['source_url']),
-        dataUpdatedAt: _sOrNull(json['data_updated_at']),
-      );
+    kind: _s(json['kind']),
+    id: _stringId(json['id']) ?? '',
+    name: _s(json['name']),
+    label: _sOrNull(json['label']),
+    level: _sOrNull(json['level']),
+    localityKind: _sOrNull(json['locality_kind']),
+    code: _sOrNull(json['code']),
+    path: (json['path'] is List)
+        ? (json['path'] as List)
+              .map((e) => e.toString())
+              .toList(growable: false)
+        : const [],
+    latitude: _d(json['latitude']),
+    longitude: _d(json['longitude']),
+    components: (json['components'] is Map)
+        ? (json['components'] as Map).map(
+            (key, value) => MapEntry(key.toString(), value?.toString()),
+          )
+        : const {},
+    provider: _sOrNull(json['provider']),
+    source: _sOrNull(json['source']),
+    sourceUrl: _sOrNull(json['source_url']),
+    dataUpdatedAt: _sOrNull(json['data_updated_at']),
+  );
 
   /// Référence à transmettre au backend lors d'une création/modification.
   GeoReferenceSelection? toSelection(
@@ -253,13 +265,14 @@ class GeoGeocodeResult {
   final String provider;
   final List<GeoPlace> results;
 
-  factory GeoGeocodeResult.fromJson(Map<String, dynamic> json) => GeoGeocodeResult(
+  factory GeoGeocodeResult.fromJson(Map<String, dynamic> json) =>
+      GeoGeocodeResult(
         provider: _s(json['provider']),
         results: (json['results'] is List)
             ? (json['results'] as List)
-                .whereType<Map<String, dynamic>>()
-                .map(GeoPlace.fromJson)
-                .toList(growable: false)
+                  .whereType<Map<String, dynamic>>()
+                  .map(GeoPlace.fromJson)
+                  .toList(growable: false)
             : const [],
       );
 }
@@ -354,41 +367,45 @@ class GeoReferenceSelection {
         : const <String, dynamic>{};
 
     return GeoReferenceSelection(
-      countryCode: _sOrNull(country['code']) ??
-          _sOrNull(json['${prefix}country_code']),
-      divisionId: _stringId(division['id']) ??
-          _stringId(json['${prefix}division_id']),
-      localityId: _stringId(locality['id']) ??
-          _stringId(json['${prefix}locality_id']),
-      accuracyM: _d(nested['gps_accuracy_m'] ??
-          json['${prefix}gps_accuracy_m']),
-      source: _sOrNull(nested['location_source'] ??
-          json['location_source']),
-      recordedAt: _dateTime(nested['location_recorded_at'] ??
-          json['${prefix}location_recorded_at']),
+      countryCode:
+          _sOrNull(country['code']) ?? _sOrNull(json['${prefix}country_code']),
+      divisionId:
+          _stringId(division['id']) ?? _stringId(json['${prefix}division_id']),
+      localityId:
+          _stringId(locality['id']) ?? _stringId(json['${prefix}locality_id']),
+      accuracyM: _d(
+        nested['gps_accuracy_m'] ?? json['${prefix}gps_accuracy_m'],
+      ),
+      source: _sOrNull(nested['location_source'] ?? json['location_source']),
+      recordedAt: _dateTime(
+        nested['location_recorded_at'] ?? json['${prefix}location_recorded_at'],
+      ),
     );
   }
 
   /// Champs principaux (`country_code`, `division_id`, `locality_id`…).
   Map<String, dynamic> toJson() => {
-        if (countryCode != null && countryCode!.isNotEmpty) 'country_code': countryCode,
-        if (divisionId != null && divisionId!.isNotEmpty) 'division_id': divisionId,
-        if (localityId != null && localityId!.isNotEmpty) 'locality_id': localityId,
-        if (accuracyM != null) 'gps_accuracy_m': accuracyM,
-        if (source != null && source!.isNotEmpty) 'location_source': source,
-        if (recordedAt != null) 'location_recorded_at': recordedAt!.toIso8601String(),
-      };
+    if (countryCode != null && countryCode!.isNotEmpty)
+      'country_code': countryCode,
+    if (divisionId != null && divisionId!.isNotEmpty) 'division_id': divisionId,
+    if (localityId != null && localityId!.isNotEmpty) 'locality_id': localityId,
+    if (accuracyM != null) 'gps_accuracy_m': accuracyM,
+    if (source != null && source!.isNotEmpty) 'location_source': source,
+    if (recordedAt != null)
+      'location_recorded_at': recordedAt!.toIso8601String(),
+  };
 
   /// Champs du point de retrait d'une boutique.
   Map<String, dynamic> toPickupJson() => {
-        if (pickupDivisionId != null && pickupDivisionId!.isNotEmpty)
-          'pickup_division_id': pickupDivisionId,
-        if (pickupLocalityId != null && pickupLocalityId!.isNotEmpty)
-          'pickup_locality_id': pickupLocalityId,
-        if (pickupAccuracyM != null) 'pickup_gps_accuracy_m': pickupAccuracyM,
-        if (source != null && source!.isNotEmpty) 'location_source': source,
-        if (recordedAt != null) 'location_recorded_at': recordedAt!.toIso8601String(),
-      };
+    if (pickupDivisionId != null && pickupDivisionId!.isNotEmpty)
+      'pickup_division_id': pickupDivisionId,
+    if (pickupLocalityId != null && pickupLocalityId!.isNotEmpty)
+      'pickup_locality_id': pickupLocalityId,
+    if (pickupAccuracyM != null) 'pickup_gps_accuracy_m': pickupAccuracyM,
+    if (source != null && source!.isNotEmpty) 'location_source': source,
+    if (recordedAt != null)
+      'location_recorded_at': recordedAt!.toIso8601String(),
+  };
 }
 
 String _s(dynamic value) => value is String ? value : '';

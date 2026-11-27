@@ -15,7 +15,6 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator as Paginator;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -29,13 +28,17 @@ class GeoController extends Controller
 
     public function countries(): JsonResponse
     {
+        // Le cache ne contient que des tableaux : des Eloquent Collection
+        // sérialisées deviennent des objets incomplets au prochain request.
         $countries = Cache::remember(
-            'geo:countries',
+            'geo:countries:array:v1',
             now()->addSeconds((int) config('beninfood.geography.cache_ttl', 3600)),
-            fn () => GeoCountry::query()->active()->orderBy('name')->get(),
+            fn (): array => GeoCountryResource::collection(
+                GeoCountry::query()->active()->orderBy('name')->get(),
+            )->resolve(),
         );
 
-        return Api::ok(GeoCountryResource::collection($countries)->resolve());
+        return Api::ok($countries);
     }
 
     public function divisions(Request $request): JsonResponse
@@ -71,17 +74,14 @@ class GeoController extends Controller
             ->orderBy('name');
 
         $divisions = Cache::remember(
-            'geo:divisions:'.md5(json_encode($data)),
+            'geo:divisions:array:v1:'.md5(json_encode($data)),
             now()->addSeconds((int) config('beninfood.geography.cache_ttl', 3600)),
-            fn () => $query->get(),
+            fn (): array => GeoDivisionResource::collection($query->get())->resolve(),
         );
 
         $paginator = $this->paginate($divisions, (int) ($data['per_page'] ?? config('beninfood.pagination.per_page', 15)), $data['page'] ?? null);
 
-        return Api::ok(
-            GeoDivisionResource::collection($paginator->items())->resolve(),
-            $this->paginationMeta($paginator),
-        );
+        return Api::ok($paginator->items(), $this->paginationMeta($paginator));
     }
 
     public function localities(Request $request): JsonResponse
@@ -116,17 +116,14 @@ class GeoController extends Controller
             ->orderBy('name');
 
         $localities = Cache::remember(
-            'geo:localities:'.md5(json_encode($data)),
+            'geo:localities:array:v1:'.md5(json_encode($data)),
             now()->addSeconds((int) config('beninfood.geography.cache_ttl', 3600)),
-            fn () => $query->get(),
+            fn (): array => GeoLocalityResource::collection($query->get())->resolve(),
         );
 
         $paginator = $this->paginate($localities, (int) ($data['per_page'] ?? config('beninfood.pagination.per_page', 15)), $data['page'] ?? null);
 
-        return Api::ok(
-            GeoLocalityResource::collection($paginator->items())->resolve(),
-            $this->paginationMeta($paginator),
-        );
+        return Api::ok($paginator->items(), $this->paginationMeta($paginator));
     }
 
     public function search(Request $request): JsonResponse
@@ -194,13 +191,14 @@ class GeoController extends Controller
     }
 
     /**
-     * @param  Collection<int, mixed>  $items
+     * @param  array<int, array<string, mixed>>  $items
      */
-    private function paginate($items, int $perPage, mixed $page): LengthAwarePaginator
+    private function paginate(array $items, int $perPage, mixed $page): LengthAwarePaginator
     {
         $page = max(1, (int) ($page ?? 1));
+        $collection = collect($items);
 
-        return new Paginator($items->forPage($page, $perPage)->values(), $items->count(), $perPage, $page, [
+        return new Paginator($collection->forPage($page, $perPage)->values()->all(), $collection->count(), $perPage, $page, [
             'path' => request()->url(),
             'query' => request()->query(),
         ]);

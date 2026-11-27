@@ -28,9 +28,14 @@ class ClientOnboardingService
         ClientDocumentType::ProofOfAddress->value,
     ];
 
-    public function onboard(User $user, array $data): ClientProfile
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>|null  $place  Lieu structuré déjà normalisé
+     */
+    public function onboard(User $user, array $data, ?array $place = null): ClientProfile
     {
         $profile = $user->clientProfile()->first();
+        $placeColumns = $place === null ? [] : GeoFields::placeColumns($place);
 
         if ($profile === null) {
             $profile = ClientProfile::create([
@@ -41,6 +46,7 @@ class ClientOnboardingService
                 'address' => $data['address'] ?? null,
                 'city' => $data['city'] ?? null,
                 'area' => $data['area'] ?? null,
+                ...$placeColumns,
             ]);
         } else {
             $profile->update(array_filter([
@@ -49,6 +55,7 @@ class ClientOnboardingService
                 'address' => $data['address'] ?? null,
                 'city' => $data['city'] ?? null,
                 'area' => $data['area'] ?? null,
+                ...$placeColumns,
             ], fn ($value) => $value !== null));
         }
 
@@ -110,6 +117,7 @@ class ClientOnboardingService
                 'city' => $profile->city,
                 'area' => $profile->area,
                 'geo' => $profile->user === null ? null : GeoFields::payload($profile->user),
+                'place' => GeoFields::placePayload($profile),
                 'created_at' => $profile->created_at?->toIso8601String(),
             ],
             'documents' => $profile->documents->map(fn (ClientDocument $document) => [

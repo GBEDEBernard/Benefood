@@ -14,6 +14,7 @@ import '../../shared/models/geo_point.dart';
 import '../../shared/models/geo_reference.dart';
 import '../../shared/models/neighborhood.dart';
 import '../../shared/models/parcel.dart';
+import '../../shared/models/place_selection.dart';
 import '../../shared/models/product.dart';
 import '../../shared/models/product_promotion.dart';
 import '../../shared/models/product_promotion_batch.dart';
@@ -208,9 +209,11 @@ class MarketplaceApi {
     );
     return GeoPage(
       items: _dataList(response).map(GeoDivision.fromJson).toList(),
-      meta: GeoPageMeta.fromJson(response['meta'] is Map
-          ? Map<String, dynamic>.from(response['meta'] as Map)
-          : null),
+      meta: GeoPageMeta.fromJson(
+        response['meta'] is Map
+            ? Map<String, dynamic>.from(response['meta'] as Map)
+            : null,
+      ),
     );
   }
 
@@ -237,9 +240,11 @@ class MarketplaceApi {
     );
     return GeoPage(
       items: _dataList(response).map(GeoLocality.fromJson).toList(),
-      meta: GeoPageMeta.fromJson(response['meta'] is Map
-          ? Map<String, dynamic>.from(response['meta'] as Map)
-          : null),
+      meta: GeoPageMeta.fromJson(
+        response['meta'] is Map
+            ? Map<String, dynamic>.from(response['meta'] as Map)
+            : null,
+      ),
     );
   }
 
@@ -909,8 +914,10 @@ class MarketplaceApi {
         if (speedMps != null) 'speed_mps': speedMps,
         if (heading != null) 'heading': heading,
         if (source != null && source.isNotEmpty) 'location_source': source,
-        if (recordedAt != null) 'location_recorded_at': recordedAt.toIso8601String(),
-        if (deliveryId != null && deliveryId.isNotEmpty) 'delivery_id': deliveryId,
+        if (recordedAt != null)
+          'location_recorded_at': recordedAt.toIso8601String(),
+        if (deliveryId != null && deliveryId.isNotEmpty)
+          'delivery_id': deliveryId,
         if (parcelId != null && parcelId.isNotEmpty) 'parcel_id': parcelId,
       },
     );
@@ -1167,6 +1174,7 @@ class MarketplaceApi {
     String? city,
     String? area,
     GeoReferenceSelection? geo,
+    PlaceSelection? place,
   }) async {
     await _api.post(
       '/client/me/onboarding',
@@ -1177,6 +1185,7 @@ class MarketplaceApi {
         if (city != null && city.isNotEmpty) 'city': city,
         if (area != null && area.isNotEmpty) 'area': area,
         ...?geo?.toJson(),
+        if (place != null) 'place': place.toJson(),
       },
     );
   }

@@ -254,7 +254,7 @@ final class GeocodingService
     }
 
     /**
-     * @return array<string, string|null>
+     * @return array<string, int|string|null>
      */
     private function components(?GeoDivision $division, ?GeoLocality $locality = null): array
     {
@@ -263,13 +263,28 @@ final class GeocodingService
         }
 
         $parts = $division->path();
-        $countryName = array_shift($parts);
+        $countryName = $parts[0] ?? null;
         $country = $division->country;
         $slugs = array_column($country?->hierarchy() ?? [], 'slug');
 
-        $components = ['country' => $countryName];
-        foreach ($parts as $index => $part) {
-            $components[$slugs[$index] ?? 'level_'.($index + 1)] = $part;
+        // Chaîne administrative racine → feuille : les IDs voyagent avec les
+        // noms pour que le client puisse reconstruire un lieu structuré.
+        $chain = [$division];
+        $parent = $division->parent;
+        while ($parent !== null) {
+            $chain[] = $parent;
+            $parent = $parent->parent;
+        }
+        $chain = array_reverse($chain);
+
+        $components = [
+            'country' => $countryName,
+            'country_id' => $country?->id,
+        ];
+        foreach ($chain as $index => $node) {
+            $slug = $slugs[$index] ?? 'level_'.($index + 1);
+            $components[$slug] = $node->name;
+            $components[$slug.'_id'] = $node->id;
         }
 
         if ($locality !== null) {

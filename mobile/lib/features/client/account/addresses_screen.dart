@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../../../core/data/location_repository.dart';
 import '../../../core/data/marketplace_api.dart';
 import '../../../core/errors/api_exception.dart';
 import '../../../core/services/location_service.dart';
@@ -46,10 +47,8 @@ Future<Address?> showAddressLocationSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
-    builder: (context) => _AddressLocationSheet(
-      marketplace: marketplace,
-      address: address,
-    ),
+    builder: (context) =>
+        _AddressLocationSheet(marketplace: marketplace, address: address),
   );
 }
 
@@ -164,12 +163,16 @@ class _AddressesScreenState extends State<AddressesScreen> {
                       width: 42,
                       height: 42,
                       decoration: BoxDecoration(
-                        color: address.isDefault ? AppColors.orangeLight : AppColors.surfaceVariant,
+                        color: address.isDefault
+                            ? AppColors.orangeLight
+                            : AppColors.surfaceVariant,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Icon(
                         Icons.location_on_outlined,
-                        color: address.isDefault ? AppColors.orange : AppColors.textSecondary,
+                        color: address.isDefault
+                            ? AppColors.orange
+                            : AppColors.textSecondary,
                         size: 21,
                       ),
                     ),
@@ -185,20 +188,30 @@ class _AddressesScreenState extends State<AddressesScreen> {
                                   address.label ?? 'Adresse',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14.5,
+                                  ),
                                 ),
                               ),
                               if (address.isDefault) ...[
                                 const SizedBox(width: 8),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: AppColors.goldLight,
                                     borderRadius: BorderRadius.circular(6),
                                   ),
                                   child: const Text(
                                     'Par défaut',
-                                    style: TextStyle(fontSize: 10.5, color: AppColors.gold, fontWeight: FontWeight.w700),
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: AppColors.gold,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -209,7 +222,10 @@ class _AddressesScreenState extends State<AddressesScreen> {
                             _summary(address),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: AppColors.textSecondary,
+                            ),
                           ),
                         ],
                       ),
@@ -253,6 +269,7 @@ class _AddressLocationSheet extends StatefulWidget {
 }
 
 class _AddressLocationSheetState extends State<_AddressLocationSheet> {
+  late final LocationRepository _locations;
   bool _saving = false;
   bool _locating = false;
   double? _latitude;
@@ -262,6 +279,7 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
   @override
   void initState() {
     super.initState();
+    _locations = LocationRepository(api: widget.marketplace);
     _latitude = widget.address.latitude;
     _longitude = widget.address.longitude;
     _geo = widget.address.geo;
@@ -279,7 +297,11 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
       await _applyCoordinates(geo.latitude, geo.longitude);
     }
     if (geo == null) {
-      showToast(context, 'Position introuvable. Touchez la carte pour placer le repère.', isError: true);
+      showToast(
+        context,
+        'Position introuvable. Touchez la carte pour placer le repère.',
+        isError: true,
+      );
     }
   }
 
@@ -289,7 +311,7 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
       _longitude = longitude;
     });
     try {
-      final place = await widget.marketplace.geoReverse(latitude, longitude);
+      final place = await _locations.reverse(latitude, longitude);
       if (!mounted || place == null) {
         return;
       }
@@ -301,7 +323,11 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
 
   Future<void> _save() async {
     if (_latitude == null || _longitude == null) {
-      showToast(context, 'Touchez la carte pour placer le repère.', isError: true);
+      showToast(
+        context,
+        'Touchez la carte pour placer le repère.',
+        isError: true,
+      );
       return;
     }
     setState(() => _saving = true);
@@ -332,7 +358,9 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
       child: SafeArea(
         top: false,
         child: Padding(
@@ -350,7 +378,10 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
                 widget.address.label ?? widget.address.fullAddress ?? 'Adresse',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: AppColors.textSecondary,
+                ),
               ),
               const SizedBox(height: 14),
               MapPicker(
@@ -359,10 +390,8 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
                     : null,
                 onLocate: _locate,
                 locating: _locating,
-                onChanged: (point) => _applyCoordinates(
-                  point.latitude,
-                  point.longitude,
-                ),
+                onChanged: (point) =>
+                    _applyCoordinates(point.latitude, point.longitude),
               ),
               const SizedBox(height: 16),
               AppButton(
@@ -388,6 +417,7 @@ class _AddAddressSheet extends StatefulWidget {
 }
 
 class _AddAddressSheetState extends State<_AddAddressSheet> {
+  late final LocationRepository _locations;
   final _formKey = GlobalKey<FormState>();
   final _label = TextEditingController();
   final _city = TextEditingController();
@@ -400,6 +430,12 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
   double? _latitude;
   double? _longitude;
   GeoReferenceSelection? _geo;
+
+  @override
+  void initState() {
+    super.initState();
+    _locations = LocationRepository(api: widget.marketplace);
+  }
 
   @override
   void dispose() {
@@ -437,15 +473,16 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
       }
     });
     if (geo == null) {
-      showToast(context, _locationFailureMessage(result.failure), isError: true);
+      showToast(
+        context,
+        _locationFailureMessage(result.failure),
+        isError: true,
+      );
       return;
     }
 
     try {
-      final place = await widget.marketplace.geoReverse(
-        geo.latitude,
-        geo.longitude,
-      );
+      final place = await _locations.reverse(geo.latitude, geo.longitude);
       if (!mounted || place == null) {
         return;
       }
@@ -466,11 +503,15 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
     }
   }
 
-  static String _locationFailureMessage(LocationFailure? failure) => switch (failure) {
-        LocationFailure.serviceDisabled => 'Localisation indisponible : activez le GPS de votre appareil.',
-        LocationFailure.permissionDenied => 'Localisation refusée : autorisez l\'accès à votre position dans les réglages.',
-        _ => 'Position introuvable pour le moment. Vérifiez le GPS puis réessayez.',
-      };
+  static String _locationFailureMessage(
+    LocationFailure? failure,
+  ) => switch (failure) {
+    LocationFailure.serviceDisabled =>
+      'Localisation indisponible : activez le GPS de votre appareil.',
+    LocationFailure.permissionDenied =>
+      'Localisation refusée : autorisez l\'accès à votre position dans les réglages.',
+    _ => 'Position introuvable pour le moment. Vérifiez le GPS puis réessayez.',
+  };
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) {
@@ -511,9 +552,13 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.85),
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+        ),
         child: SingleChildScrollView(
           child: Padding(
             padding: const EdgeInsets.all(20),
@@ -523,13 +568,16 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Nouvelle adresse', style: Theme.of(context).textTheme.titleLarge),
+                  Text(
+                    'Nouvelle adresse',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
                   const SizedBox(height: 12),
                   Text(
                     'Positionnez le repère exact pour permettre au livreur de vous trouver.',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                   ),
                   const SizedBox(height: 10),
                   MapPicker(
@@ -549,7 +597,11 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
                     const SizedBox(height: 8),
                     Row(
                       children: [
-                        const Icon(Icons.location_on, size: 16, color: AppColors.orange),
+                        const Icon(
+                          Icons.location_on,
+                          size: 16,
+                          color: AppColors.orange,
+                        ),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
@@ -565,7 +617,8 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
                     controller: _label,
                     label: context.tr('Libellé'),
                     required: true,
-                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Requis' : null,
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Requis' : null,
                   ),
                   const SizedBox(height: 12),
                   AppTextField(
@@ -573,7 +626,8 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
                     label: context.tr('Adresse complète'),
                     hint: 'Rue, quartier, repères…',
                     required: true,
-                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Requis' : null,
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Requis' : null,
                   ),
                   const SizedBox(height: 12),
                   CityAreaPickerField(

@@ -58,6 +58,29 @@ final class GeoFields
     }
 
     /**
+     * Règles du lieu structuré renvoyé par le sélecteur réutilisable.
+     *
+     * @return array<string, array<int, string>>
+     */
+    public static function placeRules(): array
+    {
+        return [
+            'place' => ['sometimes', 'nullable', 'array'],
+            'place.pays' => ['required_with:place', 'string', 'size:2', 'exists:geo_countries,code'],
+            'place.pays_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'place.departement_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_divisions,id'],
+            'place.departement_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'place.commune_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_divisions,id'],
+            'place.commune_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'place.arrondissement_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_divisions,id'],
+            'place.arrondissement_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'place.quartier_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_localities,id'],
+            'place.quartier_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'place.adresse_complement' => ['sometimes', 'nullable', 'string', 'max:500'],
+        ];
+    }
+
+    /**
      * Résout les références géographiques d'une requête.
      *
      * @param  array<string, mixed>  $data  Données déjà validées par le contrôleur
@@ -160,7 +183,11 @@ final class GeoFields
                     throw self::error($localityKey, 'Localité inconnue.');
                 }
 
-                $explicitDivisionId = self::explicitId($result, $divisionValue, self::currentValue($current, $prefix.'division_id') ?? self::currentValue($current, 'division_id'));
+                $explicitDivisionId = self::explicitId(
+                    $result[$divisionKey] ?? null,
+                    $divisionValue,
+                    self::currentValue($current, $prefix.'division_id') ?? self::currentValue($current, 'division_id'),
+                );
                 if ($explicitDivisionId !== null && (int) $explicitDivisionId !== (int) $locality->division_id) {
                     throw self::error($localityKey, 'Cette localité n\'appartient pas à la subdivision choisie.');
                 }
@@ -213,6 +240,177 @@ final class GeoFields
         }
 
         return $result;
+    }
+
+    /**
+     * Contrôle la cohérence hiérarchique du lieu et remplace les noms envoyés
+     * par le client par ceux du référentiel officiel.
+     *
+     * @param  array<string, mixed>  $place
+     * @return array<string, mixed> Champs `pays`, `*_id`, `*_nom`, `adresse_complement`
+     */
+    public static function normalizePlace(array $place): array
+    {
+        $countryCode = strtoupper((string) ($place['pays'] ?? ''));
+        $country = GeoCountry::query()->active()->where('code', $countryCode)->first();
+
+        if ($country === null) {
+            throw self::error('place.pays', 'Pays inconnu ou inactif.');
+        }
+
+        $result = [
+            'pays' => $country->code,
+            'pays_nom' => $country->name,
+            'departement_id' => null,
+            'departement_nom' => null,
+            'commune_id' => null,
+            'commune_nom' => null,
+            'arrondissement_id' => null,
+            'arrondissement_nom' => null,
+            'quartier_id' => null,
+            'quartier_nom' => null,
+            'adresse_complement' => (string) ($place['adresse_complement'] ?? ''),
+        ];
+
+        $slugs = array_column($country->hierarchy(), 'slug');
+        $keys = ['departement', 'commune', 'arrondissement'];
+        $parentId = null;
+
+        foreach ($keys as $index => $key) {
+            $rawId = $place[$key.'_id'] ?? null;
+
+            if ($rawId === null || $rawId === '') {
+                continue;
+            }
+
+            $division = GeoDivision::query()->active()->find((int) $rawId);
+
+            if ($division === null) {
+                throw self::error('place.'.$key.'_id', 'Subdivision administrative inconnue.');
+            }
+            if ((int) $division->country_id !== (int) $country->id) {
+                throw self::error('place.'.$key.'_id', 'Cette subdivision n\'appartient pas au pays choisi.');
+            }
+            if ($parentId !== null && (int) $division->parent_id !== $parentId) {
+                throw self::error('place.'.$key.'_id', 'Cette subdivision n\'appartient pas au niveau supérieur choisi.');
+            }
+
+            $expectedLevel = $slugs[$index] ?? $key;
+            if ($division->level !== $expectedLevel) {
+                throw self::error('place.'.$key.'_id', 'Le niveau administratif ne correspond pas à ce champ.');
+            }
+
+            $result[$key.'_id'] = (int) $division->id;
+            $result[$key.'_nom'] = $division->name;
+            $parentId = (int) $division->id;
+        }
+
+        $rawLocalityId = $place['quartier_id'] ?? null;
+        if ($rawLocalityId !== null && $rawLocalityId !== '') {
+            $locality = GeoLocality::query()->active()->find((int) $rawLocalityId);
+
+            if ($locality === null) {
+                throw self::error('place.quartier_id', 'Localité inconnue.');
+            }
+            if ((int) $locality->country_id !== (int) $country->id) {
+                throw self::error('place.quartier_id', 'Cette localité n\'appartient pas au pays choisi.');
+            }
+            if ($parentId !== null && (int) $locality->division_id !== $parentId) {
+                throw self::error('place.quartier_id', 'Cette localité n\'appartient pas à la subdivision choisie.');
+            }
+
+            $result['quartier_id'] = (int) $locality->id;
+            $result['quartier_nom'] = $locality->name;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  array<string, mixed>  $place  Lieu déjà normalisé par `normalizePlace()`
+     * @return array<string, mixed> Champs acceptés par `resolve()`
+     */
+    public static function placeGeoInput(array $place): array
+    {
+        $divisionId = $place['arrondissement_id'] ?? $place['commune_id'] ?? $place['departement_id'] ?? null;
+
+        return [
+            'country_code' => $place['pays'],
+            'division_id' => $divisionId,
+            'locality_id' => $place['quartier_id'] ?? null,
+            'location_source' => 'manual',
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $place
+     * @return array<string, mixed> Colonnes de `client_profiles`
+     */
+    public static function placeColumns(array $place): array
+    {
+        return [
+            'place_country_code' => $place['pays'] ?? null,
+            'place_country_name' => $place['pays_nom'] ?? null,
+            'place_department_id' => $place['departement_id'] ?? null,
+            'place_department_name' => $place['departement_nom'] ?? null,
+            'place_commune_id' => $place['commune_id'] ?? null,
+            'place_commune_name' => $place['commune_nom'] ?? null,
+            'place_arrondissement_id' => $place['arrondissement_id'] ?? null,
+            'place_arrondissement_name' => $place['arrondissement_nom'] ?? null,
+            'place_quartier_id' => $place['quartier_id'] ?? null,
+            'place_quartier_name' => $place['quartier_nom'] ?? null,
+            'place_address_complement' => $place['adresse_complement'] ?? null,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed> Objet exact attendu par le client mobile
+     */
+    public static function placePayload(Model $model): array
+    {
+        $countryCode = $model->getAttribute('place_country_code');
+        $country = $countryCode === null
+            ? null
+            : GeoCountry::query()->active()->where('code', $countryCode)->first();
+        $department = self::activeDivision($model->getAttribute('place_department_id'));
+        $commune = self::activeDivision($model->getAttribute('place_commune_id'));
+        $arrondissement = self::activeDivision($model->getAttribute('place_arrondissement_id'));
+        $locality = self::activeLocality($model->getAttribute('place_quartier_id'));
+
+        // Les IDs restent ceux enregistrés, mais les noms sont toujours ceux du
+        // référentiel officiel : un ancien profil seedé ne peut pas réimposer
+        // ses libellés lors de la restauration du formulaire.
+        return [
+            'pays' => $country?->code ?? $countryCode,
+            'pays_nom' => $country?->name ?? $model->getAttribute('place_country_name'),
+            'departement_id' => $department?->id ?? $model->getAttribute('place_department_id'),
+            'departement_nom' => $department?->name ?? $model->getAttribute('place_department_name'),
+            'commune_id' => $commune?->id ?? $model->getAttribute('place_commune_id'),
+            'commune_nom' => $commune?->name ?? $model->getAttribute('place_commune_name'),
+            'arrondissement_id' => $arrondissement?->id ?? $model->getAttribute('place_arrondissement_id'),
+            'arrondissement_nom' => $arrondissement?->name ?? $model->getAttribute('place_arrondissement_name'),
+            'quartier_id' => $locality?->id ?? $model->getAttribute('place_quartier_id'),
+            'quartier_nom' => $locality?->name ?? $model->getAttribute('place_quartier_name'),
+            'adresse_complement' => $model->getAttribute('place_address_complement'),
+        ];
+    }
+
+    private static function activeDivision(mixed $id): ?GeoDivision
+    {
+        if ($id === null || $id === '') {
+            return null;
+        }
+
+        return GeoDivision::query()->active()->find((int) $id);
+    }
+
+    private static function activeLocality(mixed $id): ?GeoLocality
+    {
+        if ($id === null || $id === '') {
+            return null;
+        }
+
+        return GeoLocality::query()->active()->find((int) $id);
     }
 
     /**
