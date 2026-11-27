@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Vendor;
 use App\Services\DeliveryPricingService;
 use App\Support\Api;
+use App\Support\GeoFields;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -19,15 +20,28 @@ class DeliveryQuoteController extends Controller
 
     public function quote(Request $request): JsonResponse
     {
-        $data = $request->validate([
-            'vendor_id' => ['required', 'uuid', 'exists:vendors,id'],
-            'address' => ['required', 'array'],
-            'address.city' => ['nullable', 'string', 'max:255'],
-            'address.area' => ['nullable', 'string', 'max:255'],
-            'address.address_text' => ['nullable', 'string', 'max:255'],
-            'address.latitude' => ['nullable', 'numeric', 'between:-90,90'],
-            'address.longitude' => ['nullable', 'numeric', 'between:-180,180'],
-        ]);
+        $addressRules = [
+            'city' => ['nullable', 'string', 'max:255'],
+            'area' => ['nullable', 'string', 'max:255'],
+            'address_text' => ['nullable', 'string', 'max:255'],
+            'latitude' => ['nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+        ];
+
+        foreach (GeoFields::placeRules() as $key => $rules) {
+            $addressRules['place'.substr($key, 5)] = array_map(
+                static fn (string $rule): string => str_replace('required_with:place', 'required_with:address.place', $rule),
+                $rules,
+            );
+        }
+
+        $rules = ['vendor_id' => ['required', 'uuid', 'exists:vendors,id'], 'address' => ['required', 'array']];
+
+        foreach ($addressRules as $key => $value) {
+            $rules['address.'.$key] = $value;
+        }
+
+        $data = $request->validate($rules);
 
         $vendor = Vendor::find($data['vendor_id']);
 
@@ -35,8 +49,26 @@ class DeliveryQuoteController extends Controller
             return Api::error('Boutique introuvable.', 'vendor.not_found', 404);
         }
 
-        $quote = $this->pricing->quoteForVendor($vendor, $data['address']);
-        $details = $this->pricing->matchDetails($data['address']);
+        $address = $data['address'];
+        $place = isset($address['place']) ? GeoFields::normalizePlace($address['place']) : null;
+        $coordinateInput = array_merge($address, $place === null
+            ? []
+            : ['place' => $place, 'country_code' => $place['pays']]);
+        // Un devis par nom de zone ou par quartier reste valable sans pin :
+        // la résolution GPS n'est appelée que lorsqu'il y a quelque chose à
+        // résoudre.
+        $point = ($coordinateInput['latitude'] ?? null) !== null || $place !== null
+            ? GeoFields::resolveCoordinates($coordinateInput)
+            : null;
+
+        if ($point !== null) {
+            $address['latitude'] = $point['latitude'];
+            $address['longitude'] = $point['longitude'];
+        }
+
+        $quote = $this->pricing->quoteForVendor($vendor, $address);
+        $details = $this->pricing->matchDetails($address);
+        $meta = GeoFields::coordinateMeta($point ?? ['source' => 'manual', 'precision_m' => 0]);
 
         return Api::ok([
             'zone' => [
@@ -54,6 +86,13 @@ class DeliveryQuoteController extends Controller
             'currency' => 'XOF',
             'matched_by' => $details['matched_by'] ?? null,
             'distance_km' => $quote['distance_km'] !== null ? round($quote['distance_km'], 2) : null,
+            'distance_method' => $quote['distance_method'] ?? null,
+            'precision_low' => $meta['precision_low'],
+            'place' => $place,
+            'coordinates' => [
+                'latitude' => $point['latitude'] ?? null,
+                'longitude' => $point['longitude'] ?? null,
+            ],
         ]);
     }
 }

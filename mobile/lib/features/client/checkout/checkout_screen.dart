@@ -36,6 +36,18 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   String? _addressesError;
 
   OrderSummary? _summary;
+
+  /// Charge brute de `/orders/summary` : le modèle partagé n'expose pas encore
+  /// les champs récents (méthode de distance, précision, lieux structurés).
+  Map<String, dynamic>? _summaryPayload;
+
+  /// Identifiant de l'adresse (ou `pickup`) ayant servi au dernier devis.
+  String? _summaryAddressKey;
+
+  /// Incrémenté à chaque demande : une réponse tardive ne doit jamais
+  /// s'appliquer après un changement d'adresse.
+  int _summaryGeneration = 0;
+
   bool _summaryLoading = false;
   String? _summaryError;
 
@@ -93,23 +105,40 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   Future<void> _loadSummary() async {
     final address = _selectedAddress;
     final isPickup = _fulfillmentMethod == 'pickup';
+    final addressKey = isPickup ? 'pickup' : address?.id;
+    final generation = ++_summaryGeneration;
+
+    // Le devis est toujours invalidé avant d'être recalculé : toute réponse
+    // d'une requête précédente devient immédiatement caduque.
     if (!isPickup) {
       if (address == null) {
+        setState(() {
+          _summary = null;
+          _summaryPayload = null;
+          _summaryAddressKey = null;
+          _summaryLoading = false;
+          _summaryError = null;
+        });
         return;
       }
       if (!address.hasCoordinates) {
         setState(() {
-          _summaryLoading = false;
           _summary = null;
+          _summaryPayload = null;
+          _summaryAddressKey = addressKey;
+          _summaryLoading = false;
           _summaryError =
               'Positionnez cette adresse sur la carte pour calculer la livraison.';
         });
         return;
       }
     }
+
     setState(() {
       _summaryLoading = true;
       _summary = null;
+      _summaryPayload = null;
+      _summaryAddressKey = addressKey;
       _summaryError = null;
     });
     try {
@@ -117,20 +146,26 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         isPickup ? null : address?.id,
         driverProfileId: _selectedDriver?.id,
         fulfillmentMethod: _fulfillmentMethod,
+        onResponseData: (data) {
+          if (mounted && generation == _summaryGeneration) {
+            setState(() => _summaryPayload = data);
+          }
+        },
       );
-      if (mounted) {
+      if (mounted && generation == _summaryGeneration) {
         setState(() => _summary = summary);
       }
     } on ApiException catch (e) {
-      if (mounted) {
+      if (mounted && generation == _summaryGeneration) {
         setState(() {
           _summaryLoading = false;
           _summary = null;
+          _summaryPayload = null;
           _summaryError = e.message;
         });
       }
     } finally {
-      if (mounted) {
+      if (mounted && generation == _summaryGeneration) {
         setState(() => _summaryLoading = false);
       }
     }
@@ -181,6 +216,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final address = _selectedAddress;
     final isPickup = _fulfillmentMethod == 'pickup';
     if (!isPickup && address == null) {
+      return;
+    }
+    // Le montant et les frais affichés viennent du dernier devis serveur : on
+    // ne commande jamais sur un récapitulatif périmé ou en cours de reload.
+    final expectedKey = isPickup ? 'pickup' : address?.id;
+    if (_summary == null ||
+        _summaryLoading ||
+        _summaryError != null ||
+        _summaryAddressKey != expectedKey ||
+        _summary!.fulfillmentMethod != _fulfillmentMethod) {
       return;
     }
     setState(() => _creating = true);
@@ -516,6 +561,17 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   title: context.tr('Récapitulatif'),
                 ),
                 const SizedBox(height: 8),
+                if (!_summary!.isPickup)
+                  _RouteInfoCard(
+                    payload: _summaryPayload ?? const <String, dynamic>{},
+                    distanceKm:
+                        _summary!.deliveryDistanceKm ??
+                        _asDouble(_summaryPayload?['delivery_distance_km']),
+                    method: _distanceMethodLabel(_summaryPayload),
+                    estimated: _isEstimatedTariff(_summaryPayload),
+                    onPin: _pinSelectedAddress,
+                  ),
+                if (!_summary!.isPickup) const SizedBox(height: 8),
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -527,30 +583,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         ),
                         if (!_summary!.isPickup) ...[
                           _SummaryRow(
-                            label: context.tr('Livraison (base)'),
+                            label: context.tr('Livraison'),
                             amount: _summary!.deliveryFee,
                           ),
-                          if (_summary!.approachFee > 0)
-                            _SummaryRow(
-                              label: context.tr('Approche livreur'),
-                              amount: _summary!.approachFee,
-                            ),
-                          if (_summary!.deliveryDistanceKm != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 2, bottom: 6),
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: Text(
-                                  'Trajet boutique → vous : ${_summary!.deliveryDistanceKm!.toStringAsFixed(2)} km',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ),
+                          _SummaryRow(
+                            label: context.tr('Approche livreur'),
+                            amount: _summary!.approachFee,
+                          ),
                           if (_summary!.approachDistanceKm != null)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 6),
@@ -567,11 +606,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                                 ),
                               ),
                             ),
-                          if (_summary!.serviceFee > 0)
-                            _SummaryRow(
-                              label: context.tr('Commission client'),
-                              amount: _summary!.serviceFee,
-                            ),
+                          _SummaryRow(
+                            label: context.tr('Commission client'),
+                            amount: _summary!.serviceFee,
+                          ),
                           if (_summary!.deliveryZoneName != null)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
@@ -819,6 +857,178 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           loading: _creating,
         ),
       ],
+    );
+  }
+}
+
+double? _asDouble(Object? value) {
+  if (value is num) {
+    return value.toDouble();
+  }
+  if (value is String) {
+    return double.tryParse(value.trim());
+  }
+  return null;
+}
+
+String? _firstText(Map<Object?, Object?> data, List<String> keys) {
+  for (final key in keys) {
+    final value = data[key];
+    if (value is String && value.trim().isNotEmpty) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+/// Libellé « quartier, commune » d'un lieu structuré renvoyé par le serveur.
+String? _nestedPlaceLabel(dynamic raw, int depth) {
+  if (depth > 3 || raw is! Map) {
+    return null;
+  }
+  final data = raw as Map<Object?, Object?>;
+  final quartier = _firstText(
+    data,
+    const <String>['quartier_nom', 'quartier', 'area', 'locality_name'],
+  );
+  final commune = _firstText(
+    data,
+    const <String>['commune_nom', 'commune', 'city', 'ville'],
+  );
+  if (quartier != null || commune != null) {
+    return <String>[?quartier, ?commune].join(', ');
+  }
+  for (final key in <String>[
+    'place',
+    'shop_location',
+    'vendor_location',
+    'delivery_location',
+    'delivery_address',
+    'address',
+  ]) {
+    final nested = _nestedPlaceLabel(data[key], depth + 1);
+    if (nested != null) {
+      return nested;
+    }
+  }
+  return null;
+}
+
+String _placeLabel(dynamic raw) =>
+    _nestedPlaceLabel(raw, 0) ?? 'Non renseigné';
+
+String _distanceMethodLabel(Map<String, dynamic>? payload) {
+  final raw = payload?['delivery_distance_method']?.toString() ??
+      payload?['distance_method']?.toString();
+  if (raw == null || raw.trim().isEmpty) {
+    return '—';
+  }
+  return switch (raw.trim().toLowerCase()) {
+    'road' => 'route',
+    'estimated' => 'estimée',
+    _ => raw.trim(),
+  };
+}
+
+bool _isEstimatedTariff(Map<String, dynamic>? payload) {
+  if (payload == null) {
+    return false;
+  }
+  if (payload['precision_low'] == true) {
+    return true;
+  }
+  final raw = (payload['delivery_distance_method'] ??
+          payload['distance_method'])
+      ?.toString()
+      .toLowerCase();
+  return raw == 'estimated';
+}
+
+class _RouteInfoCard extends StatelessWidget {
+  const _RouteInfoCard({
+    required this.payload,
+    required this.distanceKm,
+    required this.method,
+    required this.estimated,
+    required this.onPin,
+  });
+
+  final Map<String, dynamic> payload;
+  final double? distanceKm;
+  final String method;
+  final bool estimated;
+  final VoidCallback onPin;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: estimated ? AppColors.orangeLight : null,
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.route_outlined,
+                  size: 18,
+                  color: AppColors.orangeDark,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Boutique : ${_placeLabel(payload['pickup_place'])} → Livraison : ${_placeLabel(payload['delivery_place'])}',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Padding(
+              padding: const EdgeInsets.only(left: 26),
+              child: Text(
+                distanceKm == null
+                    ? 'Distance : — · Méthode : $method'
+                    : 'Distance : ${distanceKm!.toStringAsFixed(2)} km · Méthode : $method',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            if (estimated) ...[
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.only(left: 26),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'tarif estimé : précisez le repère de livraison pour un prix exact.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.orangeDark,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: onPin,
+                      child: Text(context.tr('Positionner')),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

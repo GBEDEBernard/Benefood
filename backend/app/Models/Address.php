@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\GeoFields;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -24,6 +25,8 @@ class Address extends Model
             'latitude' => 'float',
             'longitude' => 'float',
             'gps_accuracy_m' => 'float',
+            'precision_m' => 'integer',
+            'needs_review' => 'boolean',
             'contact_phone' => 'string',
         ];
     }
@@ -63,9 +66,15 @@ class Address extends Model
             'latitude' => $this->latitude,
             'longitude' => $this->longitude,
             'country_id' => $this->country_id,
+            'country_code' => $this->country?->code,
             'division_id' => $this->division_id,
             'locality_id' => $this->locality_id,
             'geographic_path' => $this->locality?->displayPath() ?: $this->division?->displayPath(),
+            'coordinate_source' => $this->coordinate_source ?? $this->location_source,
+            'gps_accuracy_m' => $this->gps_accuracy_m,
+            'precision_m' => $this->precision_m,
+            'needs_review' => (bool) $this->needs_review,
+            'place' => GeoFields::placePayload($this),
         ];
     }
 }

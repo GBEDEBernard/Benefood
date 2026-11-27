@@ -13,6 +13,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../shared/models/geo_reference.dart';
 import '../../../shared/models/parcel.dart';
+import '../../../shared/models/place_selection.dart';
 import '../../../shared/widgets/amount_widgets.dart';
 import '../../../shared/widgets/app_text_field.dart';
 import '../../../shared/widgets/beninfood_header.dart';
@@ -23,6 +24,30 @@ import '../../../shared/widgets/fedapay_checkout_screen.dart';
 import '../../../shared/widgets/map_picker.dart';
 import '../../../shared/widgets/payment_method_screen.dart';
 import '../../../core/i18n/app_localizations.dart';
+
+/// Métadonnées du lieu choisi, sans jamais inventer de valeur.
+Map<String, dynamic> _selectionMetadata(CityAreaSelection selection) {
+  final rawSource = selection.coordinateSource?.trim();
+  final source = (rawSource != null && rawSource.isNotEmpty)
+      ? rawSource
+      : selection.geo?.source?.trim();
+  final precision = selection.precisionM ?? selection.geo?.accuracyM;
+
+  return <String, dynamic>{
+    if (source case final String value when value.isNotEmpty)
+      'coordinate_source': value,
+    'precision_m': ?precision,
+  };
+}
+
+PlaceSelection? _officialPlace(GeoPlace place, String complement) {
+  return PlaceSelection.fromPlace(
+    place,
+    paysCode: place.components['country_id'],
+    paysNom: place.components['country'],
+    adresseComplement: complement,
+  );
+}
 
 /// Envoi d'un colis (client ou boutique vendeuse) en trois étapes :
 /// adresses → détails du colis → confirmation et paiement.
@@ -80,8 +105,18 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
   double? _dropoffLongitude;
   GeoReferenceSelection? _pickupGeo;
   GeoReferenceSelection? _dropoffGeo;
+  PlaceSelection? _pickupPlace;
+  PlaceSelection? _dropoffPlace;
+  String? _pickupCoordinateSource;
+  double? _pickupPrecisionM;
+  String? _dropoffCoordinateSource;
+  double? _dropoffPrecisionM;
   bool _pickupLocating = false;
   bool _dropoffLocating = false;
+
+  /// Incrémenté dès qu'une adresse change : une réponse de devis ancienne ne
+  /// doit jamais être appliquée à une sélection plus récente.
+  int _quoteGeneration = 0;
 
   Map<String, dynamic>? _quote;
   Map<String, dynamic>? _approachQuote;
@@ -99,10 +134,45 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
   void initState() {
     super.initState();
     _locations = LocationRepository(api: widget.marketplace);
+    for (final controller in _addressControllers) {
+      controller.addListener(_onAddressChanged);
+    }
+  }
+
+  List<TextEditingController> get _addressControllers => <TextEditingController>[
+    _pickupAddress,
+    _pickupArea,
+    _pickupCity,
+    _pickupLandmark,
+    _dropoffAddress,
+    _dropoffArea,
+    _dropoffCity,
+    _dropoffLandmark,
+  ];
+
+  void _onAddressChanged() {
+    if (_quote != null ||
+        _approachQuote != null ||
+        _quoteError != null ||
+        _quoting) {
+      setState(_invalidateQuote);
+    }
+  }
+
+  /// Le devis est lié aux adresses : dès qu'elles bougent, il devient caduc.
+  void _invalidateQuote() {
+    _quoteGeneration++;
+    _quote = null;
+    _approachQuote = null;
+    _quoteError = null;
+    _quoting = false;
   }
 
   @override
   void dispose() {
+    for (final controller in _addressControllers) {
+      controller.removeListener(_onAddressChanged);
+    }
     _description.dispose();
     _instructions.dispose();
     _weight.dispose();
@@ -134,6 +204,9 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
     if (_pickupLatitude != null) 'latitude': _pickupLatitude,
     if (_pickupLongitude != null) 'longitude': _pickupLongitude,
     ...?_pickupGeo?.toJson(),
+    'place': ?_pickupPlace?.toJson(),
+    'coordinate_source': ?_pickupCoordinateSource,
+    'precision_m': ?_pickupPrecisionM,
     if (_pickupContactName.text.trim().isNotEmpty)
       'contact_name': _pickupContactName.text.trim(),
     if (_pickupContactPhone.text.trim().isNotEmpty)
@@ -156,6 +229,9 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
       if (_dropoffLatitude != null) 'latitude': _dropoffLatitude,
       if (_dropoffLongitude != null) 'longitude': _dropoffLongitude,
       ...?_dropoffGeo?.toJson(),
+      'place': ?_dropoffPlace?.toJson(),
+      'coordinate_source': ?_dropoffCoordinateSource,
+      'precision_m': ?_dropoffPrecisionM,
       if (_dropoffContactName.text.trim().isNotEmpty)
         'contact_name': _dropoffContactName.text.trim(),
       if (_dropoffContactPhone.text.trim().isNotEmpty)
@@ -221,33 +297,49 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
       return;
     }
 
+    setState(() {
+      _invalidateQuote();
+      if (pickup) {
+        _pickupLocating = false;
+        // Le GPS remplace le point précédent : aucun ID d'avant ne reste.
+        _pickupGeo = null;
+        _pickupPlace = null;
+        _pickupCoordinateSource = geo.source;
+        _pickupPrecisionM = geo.accuracyM;
+      } else {
+        _dropoffLocating = false;
+        _dropoffGeo = null;
+        _dropoffPlace = null;
+        _dropoffCoordinateSource = geo.source;
+        _dropoffPrecisionM = geo.accuracyM;
+      }
+    });
+
+    final address = pickup ? _pickupAddress : _dropoffAddress;
     final reference = await _reverseReference(
       latitude: geo.latitude,
       longitude: geo.longitude,
       source: geo.source,
       accuracyM: geo.accuracyM,
       recordedAt: geo.recordedAt,
+      complement: address.text.trim(),
     );
     if (!mounted) {
       return;
     }
     setState(() {
-      if (pickup) {
-        _pickupLocating = false;
-      } else {
-        _dropoffLocating = false;
-      }
-      final address = pickup ? _pickupAddress : _dropoffAddress;
       final area = pickup ? _pickupArea : _dropoffArea;
       final city = pickup ? _pickupCity : _dropoffCity;
       if (pickup) {
         _pickupLatitude = geo.latitude;
         _pickupLongitude = geo.longitude;
-        _pickupGeo = reference;
+        _pickupGeo = reference.geo;
+        _pickupPlace = reference.place;
       } else {
         _dropoffLatitude = geo.latitude;
         _dropoffLongitude = geo.longitude;
-        _dropoffGeo = reference;
+        _dropoffGeo = reference.geo;
+        _dropoffPlace = reference.place;
       }
       if (city.text.trim().isEmpty && geo.city != null) {
         city.text = geo.city!;
@@ -263,7 +355,13 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
         }
       }
     });
-    showToast(context, 'Position GPS enregistrée.');
+    showToast(
+      context,
+      reference.place == null
+          ? 'Position GPS enregistrée, mais lieu officiel non confirmé.'
+          : 'Position GPS enregistrée.',
+      isError: reference.place == null,
+    );
   }
 
   /// Attache le repère posé sur la carte à la hiérarchie officielle IGN.
@@ -272,10 +370,27 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
     double longitude, {
     required bool pickup,
   }) async {
+    final address = pickup ? _pickupAddress : _dropoffAddress;
+    setState(() {
+      _invalidateQuote();
+      if (pickup) {
+        _pickupGeo = null;
+        _pickupPlace = null;
+        _pickupCoordinateSource = 'map';
+        _pickupPrecisionM = null;
+      } else {
+        _dropoffGeo = null;
+        _dropoffPlace = null;
+        _dropoffCoordinateSource = 'map';
+        _dropoffPrecisionM = null;
+      }
+    });
+
     final reference = await _reverseReference(
       latitude: latitude,
       longitude: longitude,
       source: 'map',
+      complement: address.text.trim(),
     );
     if (!mounted) {
       return;
@@ -284,50 +399,73 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
       if (pickup) {
         _pickupLatitude = latitude;
         _pickupLongitude = longitude;
-        _pickupGeo = reference;
+        _pickupGeo = reference.geo;
+        _pickupPlace = reference.place;
       } else {
         _dropoffLatitude = latitude;
         _dropoffLongitude = longitude;
-        _dropoffGeo = reference;
+        _dropoffGeo = reference.geo;
+        _dropoffPlace = reference.place;
       }
     });
+    if (reference.place == null) {
+      showToast(
+        context,
+        'Lieu officiel non confirmé pour ce point : seules les coordonnées seront envoyées.',
+        isError: true,
+      );
+    }
   }
 
   /// Géocodage inversé sans lieu inventé : `null` si le point est hors référentiel.
-  Future<GeoReferenceSelection?> _reverseReference({
+  Future<({GeoReferenceSelection? geo, PlaceSelection? place})>
+      _reverseReference({
     required double latitude,
     required double longitude,
     required String source,
     double? accuracyM,
     DateTime? recordedAt,
+    String complement = '',
   }) async {
     try {
       final place = await _locations.reverse(latitude, longitude);
-      final base = place?.toSelection(null, source: source);
-      if (base == null) {
-        return null;
+      if (place == null) {
+        return (geo: null, place: null);
       }
-      return GeoReferenceSelection(
-        countryCode: base.countryCode,
-        divisionId: base.divisionId,
-        localityId: base.localityId,
-        accuracyM: accuracyM,
-        source: source,
-        recordedAt: recordedAt,
-      );
+      final base = place.toSelection(null, source: source);
+      final geo = base == null
+          ? null
+          : GeoReferenceSelection(
+              countryCode: base.countryCode,
+              divisionId: base.divisionId,
+              localityId: base.localityId,
+              accuracyM: accuracyM,
+              source: source,
+              recordedAt: recordedAt,
+            );
+      return (geo: geo, place: _officialPlace(place, complement));
     } on ApiException {
-      return null;
+      return (geo: null, place: null);
     }
   }
 
   void _clearLocation({required bool pickup}) {
     setState(() {
+      _invalidateQuote();
       if (pickup) {
         _pickupLatitude = null;
         _pickupLongitude = null;
+        _pickupGeo = null;
+        _pickupPlace = null;
+        _pickupCoordinateSource = null;
+        _pickupPrecisionM = null;
       } else {
         _dropoffLatitude = null;
         _dropoffLongitude = null;
+        _dropoffGeo = null;
+        _dropoffPlace = null;
+        _dropoffCoordinateSource = null;
+        _dropoffPrecisionM = null;
       }
     });
   }
@@ -409,6 +547,7 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
       );
       return;
     }
+    final generation = _quoteGeneration;
     setState(() {
       _quoting = true;
       _quoteError = null;
@@ -419,6 +558,9 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
         pickup: _pickup,
         dropoff: _dropoff,
       );
+      if (!mounted || generation != _quoteGeneration) {
+        return;
+      }
       Map<String, dynamic>? approach;
       final driverId = _favoriteDriverId;
       if (driverId != null) {
@@ -428,7 +570,7 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
           longitude: _pickupLongitude!,
         );
       }
-      if (mounted) {
+      if (mounted && generation == _quoteGeneration) {
         setState(() {
           _quote = quote;
           _approachQuote = approach;
@@ -436,7 +578,7 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
         });
       }
     } on ApiException catch (e) {
-      if (mounted) {
+      if (mounted && generation == _quoteGeneration) {
         setState(() {
           _quoteError = e.message;
           _quoting = false;
@@ -674,14 +816,27 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
               marketplace: widget.marketplace,
               cityController: _pickupCity,
               areaController: _pickupArea,
+              addressController: _pickupAddress,
+              initialPlace: _pickupPlace,
               includeGps: true,
-              onChanged: (selection) => setState(() {
-                _pickupGeo = selection.geo;
-                if (selection.hasCoordinates) {
-                  _pickupLatitude = selection.latitude;
-                  _pickupLongitude = selection.longitude;
-                }
-              }),
+              onPlaceChanged: (place) => setState(() => _pickupPlace = place),
+              onChanged: (selection) {
+                final metadata = _selectionMetadata(selection);
+                setState(() {
+                  _invalidateQuote();
+                  _pickupGeo = selection.geo;
+                  if (selection.hasCoordinates) {
+                    _pickupLatitude = selection.latitude;
+                    _pickupLongitude = selection.longitude;
+                  } else {
+                    _pickupLatitude = null;
+                    _pickupLongitude = null;
+                  }
+                  _pickupCoordinateSource =
+                      metadata['coordinate_source'] as String?;
+                  _pickupPrecisionM = metadata['precision_m'] as double?;
+                });
+              },
             ),
             const SizedBox(height: AppDimens.md),
             AppTextField(
@@ -743,7 +898,10 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
             const SizedBox(height: AppDimens.sm),
             _SameAddressToggle(
               value: _sameAsPickup,
-              onChanged: (value) => setState(() => _sameAsPickup = value),
+              onChanged: (value) => setState(() {
+                _sameAsPickup = value;
+                _invalidateQuote();
+              }),
             ),
             const SizedBox(height: AppDimens.sm),
             if (_sameAsPickup)
@@ -768,14 +926,27 @@ class _ParcelCreateScreenState extends State<ParcelCreateScreen> {
                 marketplace: widget.marketplace,
                 cityController: _dropoffCity,
                 areaController: _dropoffArea,
+                addressController: _dropoffAddress,
+                initialPlace: _dropoffPlace,
                 includeGps: true,
-                onChanged: (selection) => setState(() {
-                  _dropoffGeo = selection.geo;
-                  if (selection.hasCoordinates) {
-                    _dropoffLatitude = selection.latitude;
-                    _dropoffLongitude = selection.longitude;
-                  }
-                }),
+                onPlaceChanged: (place) => setState(() => _dropoffPlace = place),
+                onChanged: (selection) {
+                  final metadata = _selectionMetadata(selection);
+                  setState(() {
+                    _invalidateQuote();
+                    _dropoffGeo = selection.geo;
+                    if (selection.hasCoordinates) {
+                      _dropoffLatitude = selection.latitude;
+                      _dropoffLongitude = selection.longitude;
+                    } else {
+                      _dropoffLatitude = null;
+                      _dropoffLongitude = null;
+                    }
+                    _dropoffCoordinateSource =
+                        metadata['coordinate_source'] as String?;
+                    _dropoffPrecisionM = metadata['precision_m'] as double?;
+                  });
+                },
               ),
               const SizedBox(height: AppDimens.md),
               AppTextField(

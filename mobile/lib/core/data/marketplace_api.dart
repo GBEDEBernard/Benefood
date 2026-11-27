@@ -72,6 +72,9 @@ class MarketplaceApi {
     String? vendorId,
     String? city,
     String? area,
+    String? communeId,
+    String? arrondissementId,
+    String? quartierId,
     bool? inStock,
     bool onPromo = false,
     double? latitude,
@@ -88,6 +91,12 @@ class MarketplaceApi {
         if (vendorId != null) 'vendor_id': vendorId,
         if (city != null && city.isNotEmpty) 'city': city,
         if (area != null && area.isNotEmpty) 'area': area,
+        if (communeId != null && communeId.isNotEmpty)
+          'commune_id': communeId,
+        if (arrondissementId != null && arrondissementId.isNotEmpty)
+          'arrondissement_id': arrondissementId,
+        if (quartierId != null && quartierId.isNotEmpty)
+          'quartier_id': quartierId,
         if (inStock != null) 'in_stock': inStock.toString(),
         if (onPromo) 'on_promo': '1',
         if (latitude != null) 'latitude': latitude.toString(),
@@ -109,6 +118,9 @@ class MarketplaceApi {
     String? q,
     String? city,
     String? area,
+    String? communeId,
+    String? arrondissementId,
+    String? quartierId,
     VendorType? type,
     bool onlyOpen = false,
     double? latitude,
@@ -123,6 +135,12 @@ class MarketplaceApi {
         if (q != null && q.isNotEmpty) 'q': q,
         if (city != null && city.isNotEmpty) 'city': city,
         if (area != null && area.isNotEmpty) 'area': area,
+        if (communeId != null && communeId.isNotEmpty)
+          'commune_id': communeId,
+        if (arrondissementId != null && arrondissementId.isNotEmpty)
+          'arrondissement_id': arrondissementId,
+        if (quartierId != null && quartierId.isNotEmpty)
+          'quartier_id': quartierId,
         if (type != null) 'type': type.apiValue,
         if (onlyOpen) 'open': '1',
         if (latitude != null) 'latitude': latitude.toString(),
@@ -376,6 +394,9 @@ class MarketplaceApi {
     double? longitude,
     bool? isDefault,
     GeoReferenceSelection? geo,
+    PlaceSelection? place,
+    String? coordinateSource,
+    double? precisionM,
   }) async {
     final response = await _api.post(
       '/addresses',
@@ -391,6 +412,10 @@ class MarketplaceApi {
         'longitude': ?longitude,
         if (isDefault ?? false) 'is_default': true,
         ...?geo?.toJson(),
+        if (place != null) 'place': place.toJson(),
+        if (coordinateSource != null && coordinateSource.isNotEmpty)
+          'coordinate_source': coordinateSource,
+        if (precisionM != null) 'precision_m': precisionM,
       },
     );
     return Address.fromJson(_dataObject(response) ?? {});
@@ -409,6 +434,9 @@ class MarketplaceApi {
     double? longitude,
     bool? isDefault,
     GeoReferenceSelection? geo,
+    PlaceSelection? place,
+    String? coordinateSource,
+    double? precisionM,
   }) async {
     final response = await _api.patch(
       '/addresses/$id',
@@ -424,6 +452,10 @@ class MarketplaceApi {
         'longitude': ?longitude,
         if (isDefault != null) 'is_default': isDefault,
         ...?geo?.toJson(),
+        if (place != null) 'place': place.toJson(),
+        if (coordinateSource != null && coordinateSource.isNotEmpty)
+          'coordinate_source': coordinateSource,
+        if (precisionM != null) 'precision_m': precisionM,
       },
     );
     return Address.fromJson(_dataObject(response) ?? {});
@@ -463,10 +495,14 @@ class MarketplaceApi {
     await _api.delete('/cart');
   }
 
+  /// Récapitulatif serveur. [onResponseData] expose la charge brute sans
+  /// modifier la valeur retournée : les champs récents (méthode de distance,
+  /// précision, lieux) peuvent être lus par l'écran sans étendre le modèle.
   Future<OrderSummary> orderSummary(
     String? addressId, {
     String? driverProfileId,
     String fulfillmentMethod = 'delivery',
+    void Function(Map<String, dynamic> data)? onResponseData,
   }) async {
     final response = await _api.post(
       '/orders/summary',
@@ -479,7 +515,9 @@ class MarketplaceApi {
           'driver_profile_id': driverProfileId,
       },
     );
-    return OrderSummary.fromJson(_dataObject(response) ?? {});
+    final data = _dataObject(response) ?? <String, dynamic>{};
+    onResponseData?.call(Map<String, dynamic>.from(data));
+    return OrderSummary.fromJson(data);
   }
 
   /// Livreurs proches du commerce, avant la création de la commande :
@@ -1051,6 +1089,11 @@ class MarketplaceApi {
     GeoReferenceSelection? geo,
     GeoReferenceSelection? pickupGeo,
     PlaceSelection? place,
+    PlaceSelection? pickupPlace,
+    String? coordinateSource,
+    double? precisionM,
+    String? pickupCoordinateSource,
+    double? pickupPrecisionM,
   }) async {
     await _api.patch(
       '/vendors/me',
@@ -1082,6 +1125,13 @@ class MarketplaceApi {
         ...?geo?.toJson(),
         ...?pickupGeo?.toPickupJson(),
         if (place != null) 'place': place.toJson(),
+        if (pickupPlace != null) 'pickup_place': pickupPlace.toJson(),
+        if (coordinateSource != null && coordinateSource.isNotEmpty)
+          'coordinate_source': coordinateSource,
+        if (precisionM != null) 'precision_m': precisionM,
+        if (pickupCoordinateSource != null && pickupCoordinateSource.isNotEmpty)
+          'pickup_coordinate_source': pickupCoordinateSource,
+        if (pickupPrecisionM != null) 'pickup_precision_m': pickupPrecisionM,
       },
     );
   }

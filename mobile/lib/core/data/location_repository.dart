@@ -169,8 +169,12 @@ class LocationRepository {
   }
 
   Future<T> _run<T>(Future<T> Function() call, {CancelToken? token}) {
-    if (token == null || token.isCancelled) {
+    if (token == null) {
       return call();
+    }
+    // Un jeton déjà annulé ne doit surtout pas déclencher d'appel réseau.
+    if (token.isCancelled) {
+      throw const LocationRequestCancelled();
     }
     return Future.any([
       call(),

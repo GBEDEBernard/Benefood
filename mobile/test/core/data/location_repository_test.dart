@@ -166,4 +166,32 @@ void main() {
     expect(normalizeGeoText('Abomey-Calavi'), contains('calavi'));
     expect(normalizeGeoText('ÉTÉ'), 'ete');
   });
+
+  test('jeton déjà annulé : aucun appel réseau déclenché', () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      return http.Response(
+        jsonEncode({'data': []}),
+        200,
+        headers: headers,
+      );
+    });
+    final repository = LocationRepository(
+      api: MarketplaceApi(
+        ApiClient(
+          tokenStore: _NoopTokenStore(),
+          httpClient: client,
+          baseUrl: 'http://api.test',
+        ),
+      ),
+    );
+
+    final token = CancelToken()..cancel();
+    await expectLater(
+      () => repository.reverse(6.36, 2.4, token: token),
+      throwsA(isA<LocationRequestCancelled>()),
+    );
+    expect(calls, 0);
+  });
 }

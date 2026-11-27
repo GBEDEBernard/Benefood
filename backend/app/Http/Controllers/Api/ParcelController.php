@@ -324,12 +324,37 @@ class ParcelController extends Controller
             $rules['dropoff.'.$field] = $fieldRules;
         }
 
+        foreach (GeoFields::placeRules() as $field => $fieldRules) {
+            $rules['pickup.'.$field] = $fieldRules;
+            $rules['dropoff.'.$field] = $fieldRules;
+        }
+
         $validated = $request->validate($rules);
 
         foreach (['pickup', 'dropoff'] as $addressKey) {
+            $place = isset($validated[$addressKey]['place'])
+                ? GeoFields::normalizePlace($validated[$addressKey]['place'])
+                : null;
             $validated[$addressKey] = array_merge(
                 $validated[$addressKey],
                 GeoFields::resolve($validated[$addressKey]),
+            );
+
+            $coordinateInput = array_merge($validated[$addressKey], $place === null
+                ? []
+                : ['place' => $place, 'country_code' => $place['pays']]);
+            $point = ($coordinateInput['latitude'] ?? null) !== null || $place !== null
+                ? GeoFields::resolveCoordinates($coordinateInput)
+                : null;
+
+            $validated[$addressKey] = array_merge(
+                $validated[$addressKey],
+                $place === null ? [] : ['place' => $place, ...GeoFields::placeColumns($place)],
+                $point === null ? [] : [
+                    'latitude' => $point['latitude'],
+                    'longitude' => $point['longitude'],
+                ],
+                $point === null ? [] : GeoFields::coordinateMeta($point),
             );
         }
 

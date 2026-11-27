@@ -15,6 +15,7 @@ use App\Models\DriverProfile;
 use App\Models\Order;
 use App\Models\Parcel;
 use App\Models\User;
+use App\Support\GeoFields;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -141,6 +142,7 @@ class DriverSelectionService
                 'address' => $vendor->pickup_address ?? $vendor->address,
                 'landmark' => $vendor->pickup_landmark,
                 'city' => $vendor->city,
+                'place' => GeoFields::placePayload($vendor),
             ],
             'dropoff' => [
                 'name' => $addressData['label'] ?? null,
@@ -206,6 +208,9 @@ class DriverSelectionService
             'city' => $context['dropoff']['city'] ?? null,
         ];
         $context['vendor'] = $order->vendor;
+        $context['pickup']['place'] = $order->vendor === null
+            ? null
+            : GeoFields::placePayload($order->vendor);
 
         $this->assertCoordinates($context);
         [$candidates, $radius] = $this->search(
@@ -855,7 +860,7 @@ class DriverSelectionService
         $freshSince = now()->subSeconds($this->locationMaxAgeSeconds());
         $maxActive = $this->availability->maxActiveMissions();
 
-        $drivers = DriverProfile::query()
+        $fresh = DriverProfile::query()
             ->where('available', true)
             ->where('status', DriverStatus::Active->value)
             ->whereNotNull('last_latitude')
@@ -871,33 +876,94 @@ class DriverSelectionService
                 'parcels as completed_parcels_count' => fn ($query) => $query->where('status', ParcelStatus::Delivered->value),
             ])
             ->limit(80)
-            ->get();
+            ->get()
+            ->each(fn (DriverProfile $driver) => $driver->setAttribute('place_fallback', false));
 
-        return $drivers
-            ->filter(function (DriverProfile $driver) use ($pickup, $radiusKm, $maxActive): bool {
-                $distance = $this->distances->distanceKm(
-                    $driver->last_latitude,
-                    $driver->last_longitude,
-                    $pickup['latitude'],
-                    $pickup['longitude'],
-                );
+        // Un GPS périmé n'exclut pas le livreur lorsque sa couverture officialisée
+        // contient le lieu de la boutique : le matching et le tarif utilisent
+        // alors la même distance facturée computed par DeliveryPricingService.
+        $stale = $this->driversByPlaceCoverage($pickup, $freshSince);
+        $drivers = $fresh->concat($stale)->unique('id')->values();
 
-                if ($distance === null || $distance > $radiusKm) {
-                    return false;
-                }
+        $distances = [];
 
-                $active = (int) $driver->active_deliveries_count + (int) $driver->active_parcels_count;
-
-                return $active < $maxActive;
-            })
-            ->sortBy(fn (DriverProfile $driver): float => (float) $this->distances->distanceKm(
+        foreach ($drivers as $driver) {
+            $distance = $this->distances->billableDistanceKm(
                 $driver->last_latitude,
                 $driver->last_longitude,
                 $pickup['latitude'],
                 $pickup['longitude'],
-            ))
+            );
+            $distances[$driver->id] = $distance['distance_km'] ?? null;
+        }
+
+        return $drivers
+            ->filter(function (DriverProfile $driver) use ($radiusKm, $maxActive, $distances): bool {
+                $active = (int) $driver->active_deliveries_count + (int) $driver->active_parcels_count;
+
+                if ($active >= $maxActive) {
+                    return false;
+                }
+
+                if ((bool) $driver->getAttribute('place_fallback')) {
+                    return true;
+                }
+
+                return $distances[$driver->id] !== null && $distances[$driver->id] <= $radiusKm;
+            })
+            ->sortBy(fn (DriverProfile $driver): float => $distances[$driver->id] ?? PHP_FLOAT_MAX)
             ->take(max(1, (int) config('beninfood.driver_selection.max_candidates', 15)))
             ->values();
+    }
+
+    /**
+     * Livreurs dont la position est périmée mais dont la couverture contient
+     * le quartier, l'arrondissement ou la commune de la boutique. Aucun filtre
+     * sur `DriverType` n'est appliqué : aucun critère métier nouveau ne le
+     * justifie pour le moment.
+     *
+     * @param  array<string, mixed>  $pickup
+     * @return Collection<int, DriverProfile>
+     */
+    private function driversByPlaceCoverage(array $pickup, mixed $freshSince): Collection
+    {
+        $place = is_array($pickup['place'] ?? null) ? $pickup['place'] : [];
+        $ids = array_values(array_filter([
+            $place['quartier_id'] ?? null,
+            $place['arrondissement_id'] ?? null,
+            $place['commune_id'] ?? null,
+        ], static fn ($id): bool => $id !== null && $id !== ''));
+
+        if ($ids === []) {
+            return collect();
+        }
+
+        return DriverProfile::query()
+            ->where('available', true)
+            ->where('status', DriverStatus::Active->value)
+            ->whereNotNull('last_latitude')
+            ->whereNotNull('last_longitude')
+            ->where(function ($query) use ($freshSince): void {
+                $query->whereNull('last_location_at')
+                    ->orWhere('last_location_at', '<', $freshSince);
+            })
+            ->where(function ($query) use ($ids): void {
+                foreach ($ids as $id) {
+                    $query->orWhere('place_quartier_id', $id)
+                        ->orWhere('place_arrondissement_id', $id)
+                        ->orWhere('place_commune_id', $id);
+                }
+            })
+            ->with('user')
+            ->withCount([
+                'deliveries as active_deliveries_count' => fn ($query) => $query->whereIn('status', DriverAvailabilityService::ACTIVE_DELIVERY_STATUSES),
+                'parcels as active_parcels_count' => fn ($query) => $query->whereIn('status', DriverAvailabilityService::ACTIVE_PARCEL_STATUSES),
+                'deliveries as completed_deliveries_count' => fn ($query) => $query->where('status', DeliveryStatus::Delivered->value),
+                'parcels as completed_parcels_count' => fn ($query) => $query->where('status', ParcelStatus::Delivered->value),
+            ])
+            ->limit(80)
+            ->get()
+            ->each(fn (DriverProfile $driver) => $driver->setAttribute('place_fallback', true));
     }
 
     /**
@@ -917,9 +983,7 @@ class DriverSelectionService
         if ((bool) $driver->available === false
             || $driver->status !== DriverStatus::Active->value
             || $driver->last_latitude === null
-            || $driver->last_longitude === null
-            || $driver->last_location_at === null
-            || $driver->last_location_at->lt(now()->subSeconds($this->locationMaxAgeSeconds()))) {
+            || $driver->last_longitude === null) {
             throw new DomainException(
                 'driver_selection.driver_unavailable',
                 'Ce livreur n\'est plus disponible ou sa position n\'est plus à jour.',
@@ -927,23 +991,58 @@ class DriverSelectionService
             );
         }
 
-        $distance = $this->distances->distanceKm(
-            $driver->last_latitude,
-            $driver->last_longitude,
-            $pickup['latitude'],
-            $pickup['longitude'],
-        );
-        $maxRadius = (float) config('beninfood.driver_selection.max_radius_km', 15);
+        $stale = $driver->last_location_at === null
+            || $driver->last_location_at->lt(now()->subSeconds($this->locationMaxAgeSeconds()));
 
-        if ($distance === null || $distance > $maxRadius) {
+        $coversPlace = $this->driverCoversPlace($driver, $pickup['place'] ?? null);
+
+        if ($stale && ! $coversPlace) {
             throw new DomainException(
-                'driver_selection.driver_too_far',
-                'Ce livreur est trop éloigné du point de collecte.',
+                'driver_selection.driver_unavailable',
+                'Ce livreur n\'est plus disponible ou sa position n\'est plus à jour.',
                 409,
             );
         }
 
+        if (! $stale || ! $coversPlace) {
+            $distance = $this->distances->billableDistanceKm(
+                $driver->last_latitude,
+                $driver->last_longitude,
+                $pickup['latitude'],
+                $pickup['longitude'],
+            );
+            $maxRadius = (float) config('beninfood.driver_selection.max_radius_km', 15);
+
+            if (($distance['distance_km'] ?? null) === null || $distance['distance_km'] > $maxRadius) {
+                throw new DomainException(
+                    'driver_selection.driver_too_far',
+                    'Ce livreur est trop éloigné du point de collecte.',
+                    409,
+                );
+            }
+        }
+
         $this->availability->assertCanAccept($driver);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $place
+     */
+    private function driverCoversPlace(DriverProfile $driver, ?array $place): bool
+    {
+        if ($place === null) {
+            return false;
+        }
+
+        foreach (['quartier_id', 'arrondissement_id', 'commune_id'] as $key) {
+            $id = $place[$key] ?? null;
+
+            if ($id !== null && (string) $driver->getAttribute('place_'.$key) === (string) $id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -966,6 +1065,7 @@ class DriverSelectionService
                     'address' => $vendor?->pickup_address ?? $vendor?->address,
                     'landmark' => $vendor?->pickup_landmark,
                     'city' => $vendor?->city,
+                    'place' => $vendor === null ? null : GeoFields::placePayload($vendor),
                 ],
                 'dropoff' => [
                     'name' => $address['label'] ?? null,

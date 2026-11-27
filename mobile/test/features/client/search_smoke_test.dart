@@ -26,9 +26,10 @@ class _NoopTokenStore implements TokenStore {
   Future<void> clear() async {}
 }
 
-MockClient _mockBackend() {
+MockClient _mockBackend({List<Uri>? requests}) {
   return MockClient((request) async {
     const json = {'content-type': 'application/json'};
+    requests?.add(request.url);
     final path = request.url.path;
 
     if (path.endsWith('/vendors')) {
@@ -100,10 +101,10 @@ MockClient _mockBackend() {
   });
 }
 
-Future<void> _pump(WidgetTester tester) async {
+Future<void> _pump(WidgetTester tester, {List<Uri>? requests}) async {
   final api = ApiClient(
     tokenStore: _NoopTokenStore(),
-    httpClient: _mockBackend(),
+    httpClient: _mockBackend(requests: requests),
     baseUrl: 'http://api.test',
   );
   final marketplace = MarketplaceApi(api);
@@ -148,5 +149,55 @@ void main() {
     expect(find.text('Rechercher un plat, un restaurant, une boutique…'), findsOneWidget);
     expect(find.text('Chez Awa'), findsWidgets);
     expect(find.text('Poulet braisé'), findsOneWidget);
+  });
+
+  testWidgets('recherche : IDs administratifs et tri par distance transmis', (
+    tester,
+  ) async {
+    final requests = <Uri>[];
+    await _pump(tester, requests: requests);
+    requests.clear();
+
+    final marketplace = MarketplaceApi(
+      ApiClient(
+        tokenStore: _NoopTokenStore(),
+        httpClient: _mockBackend(requests: requests),
+        baseUrl: 'http://api.test',
+      ),
+    );
+    await marketplace.vendors(
+      q: 'riz',
+      city: 'Cotonou',
+      area: 'Akpakpa',
+      communeId: '2',
+      arrondissementId: '3',
+      quartierId: '7',
+      latitude: 6.37,
+      longitude: 2.42,
+      radiusKm: 5,
+      sort: 'distance',
+    );
+    await marketplace.products(
+      q: 'riz',
+      communeId: '2',
+      arrondissementId: '3',
+      quartierId: '7',
+      latitude: 6.37,
+      longitude: 2.42,
+      radiusKm: 5,
+      sort: 'distance',
+    );
+
+    for (final suffix in <String>['vendors', 'products']) {
+      final uri = requests.firstWhere((u) => u.path.endsWith('/$suffix'));
+      final params = uri.queryParameters;
+      expect(params['commune_id'], '2');
+      expect(params['arrondissement_id'], '3');
+      expect(params['quartier_id'], '7');
+      expect(params['sort'], 'distance');
+      expect(params['latitude'], '6.37');
+      expect(params['longitude'], '2.42');
+    }
+    expect(tester.takeException(), isNull);
   });
 }

@@ -4,6 +4,7 @@ namespace App\Http\Resources;
 
 use App\Models\OrderItem;
 use App\Services\DeliveryTrackingService;
+use App\Support\GeoFields;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\Storage;
@@ -225,6 +226,8 @@ class OrderResource extends JsonResource
                 'address' => $this->vendor?->pickup_address ?? $this->vendor?->address,
                 'landmark' => $this->vendor?->pickup_landmark,
                 'phone' => $this->vendor?->phone,
+                'coordinate_source' => $delivery->pickup_coordinate_source,
+                'precision_m' => $delivery->pickup_precision_m,
             ],
             'dropoff' => [
                 'latitude' => $delivery->dropoff_latitude ?? $this->address_snapshot['latitude'] ?? null,
@@ -232,6 +235,10 @@ class OrderResource extends JsonResource
                 'address' => $this->address_snapshot['full_address'] ?? null,
                 'landmark' => $delivery->dropoff_landmark ?? $this->address_snapshot['landmark'] ?? null,
                 'phone' => $delivery->dropoff_phone ?? $this->address_snapshot['contact_phone'] ?? $this->user?->phone,
+                'place' => GeoFields::placePayload($delivery),
+                'coordinate_source' => $delivery->coordinate_source,
+                'precision_m' => $delivery->precision_m,
+                'precision_low' => (bool) $delivery->needs_review,
             ],
             'open_incident' => $delivery->relationLoaded('incidents')
                 ? ($delivery->incidents->firstWhere('status', 'open') === null

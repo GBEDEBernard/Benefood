@@ -78,6 +78,16 @@ class CatalogController extends Controller
             $query->whereHas('vendor', fn ($vendor) => $vendor->where('area', $request->query('area')));
         }
 
+        foreach ([
+            'commune_id' => 'place_commune_id',
+            'arrondissement_id' => 'place_arrondissement_id',
+            'quartier_id' => 'place_quartier_id',
+        ] as $parameter => $column) {
+            if ($request->filled($parameter)) {
+                $query->whereHas('vendor', fn ($vendor) => $vendor->where($column, (int) $request->query($parameter)));
+            }
+        }
+
         if ($request->filled('category_id')) {
             $ids = $this->categoryIdsRecursively((string) $request->query('category_id'));
             $query->whereIn('products.category_id', $ids);

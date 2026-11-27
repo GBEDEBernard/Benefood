@@ -29,6 +29,11 @@ class AddressResource extends JsonResource
             'locality_id' => $this->locality_id,
             'geographic_path' => $geo['geographic_path'],
             'geo' => $geo,
+            'place' => GeoFields::placePayload($this->resource),
+            'coordinate_source' => $geo['coordinate_source'],
+            'precision_m' => $geo['precision_m'],
+            'precision_low' => $geo['precision_low'],
+            'needs_review' => $geo['needs_review'],
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
         ];

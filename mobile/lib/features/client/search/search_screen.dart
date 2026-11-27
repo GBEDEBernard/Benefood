@@ -8,6 +8,7 @@ import '../../../core/errors/api_exception.dart';
 import '../../../core/services/location_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimens.dart';
+import '../../../shared/models/place_selection.dart';
 import '../../../shared/models/product.dart';
 import '../../../shared/models/vendor.dart';
 import '../../../shared/widgets/app_search_field.dart';
@@ -75,6 +76,12 @@ class _SearchScreenState extends State<SearchScreen> {
   // Localisation et proximité.
   String? _city;
   String? _area;
+
+  /// IDs officiels du lieu choisi : jamais déduits d'un libellé libre.
+  String? _communeId;
+  String? _arrondissementId;
+  String? _quartierId;
+
   double? _latitude;
   double? _longitude;
   double _radiusKm = 10;
@@ -122,6 +129,9 @@ class _SearchScreenState extends State<SearchScreen> {
             q: q,
             city: _city,
             area: _area,
+            communeId: _communeId,
+            arrondissementId: _arrondissementId,
+            quartierId: _quartierId,
             type: _tab == _SearchTab.all ? null : _tab.vendorType,
             latitude: useDistance ? _latitude : null,
             longitude: useDistance ? _longitude : null,
@@ -137,6 +147,9 @@ class _SearchScreenState extends State<SearchScreen> {
             categoryId: _categoryId.isEmpty ? null : _categoryId,
             city: _city,
             area: _area,
+            communeId: _communeId,
+            arrondissementId: _arrondissementId,
+            quartierId: _quartierId,
             latitude: useDistance ? _latitude : null,
             longitude: useDistance ? _longitude : null,
             radiusKm: useDistance ? _radiusKm : null,
@@ -157,6 +170,14 @@ class _SearchScreenState extends State<SearchScreen> {
     setState(() {
       _future = _load();
     });
+  }
+
+  /// Un GPS ou un effacement ne porte aucun ID administratif : on les vide
+  /// plutôt que de filtrer sur un quartier qui ne décrit pas la position.
+  void _applyPlaceIds(PlaceSelection? place) {
+    _communeId = place?.communeId;
+    _arrondissementId = place?.arrondissementId;
+    _quartierId = place?.quartierId;
   }
 
   void _onChanged(String value) {
@@ -187,6 +208,7 @@ class _SearchScreenState extends State<SearchScreen> {
       _area = selection.area;
       _latitude = selection.latitude;
       _longitude = selection.longitude;
+      _applyPlaceIds(selection.place);
       if (selection.latitude != null) {
         _byDistance = true;
       }
@@ -215,6 +237,7 @@ class _SearchScreenState extends State<SearchScreen> {
       _area = geo.area;
       _latitude = geo.latitude;
       _longitude = geo.longitude;
+      _applyPlaceIds(null);
       _byDistance = true;
     });
     _reload();
@@ -233,6 +256,7 @@ class _SearchScreenState extends State<SearchScreen> {
     setState(() {
       _city = null;
       _area = null;
+      _applyPlaceIds(null);
       _latitude = null;
       _longitude = null;
       _byDistance = false;

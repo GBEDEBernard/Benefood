@@ -1,7 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 
+import '../../core/config/app_config.dart';
 import '../../core/data/location_repository.dart';
 import '../../core/data/marketplace_api.dart';
 import '../../core/errors/api_exception.dart';
@@ -9,8 +14,84 @@ import '../../core/i18n/app_localizations.dart';
 import '../../core/services/location_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_dimens.dart';
+import '../models/geo_point.dart';
 import '../models/geo_reference.dart';
 import '../models/place_selection.dart';
+
+/// Précision au-delà de laquelle le pin GPS doit être signalé à l'utilisateur.
+bool isImprecisePosition(double? accuracyM) =>
+    accuracyM != null && accuracyM > AppConfig.gpsMaxAccuracyMeters;
+
+/// Bornes pays configurables : un point hors de cette boîte n'est jamais
+/// rattaché automatiquement à une commune du Bénin.
+bool isBeninPosition(double latitude, double longitude) =>
+    latitude >= AppConfig.beninMinLatitude &&
+    latitude <= AppConfig.beninMaxLatitude &&
+    longitude >= AppConfig.beninMinLongitude &&
+    longitude <= AppConfig.beninMaxLongitude;
+
+/// Distance à vol d'oiseau (mètres) entre le pin et le lieu choisi.
+double pinPlaceDistanceMeters(
+  double pinLatitude,
+  double pinLongitude,
+  double placeLatitude,
+  double placeLongitude,
+) {
+  const earthRadius = 6371000.0;
+  final toRadians = math.pi / 180;
+  final deltaLat = (placeLatitude - pinLatitude) * toRadians;
+  final deltaLng = (placeLongitude - pinLongitude) * toRadians;
+  final from = pinLatitude * toRadians;
+  final to = placeLatitude * toRadians;
+  final h = math.pow(math.sin(deltaLat / 2), 2) +
+      math.cos(from) * math.cos(to) * math.pow(math.sin(deltaLng / 2), 2);
+  return 2 * earthRadius * math.asin(math.sqrt(h));
+}
+
+/// Village / hameau : seuil de tolérance rural plus large que le quartier.
+bool isRuralPlaceKind(String? kind) {
+  final value = (kind ?? '').toLowerCase();
+  return value.contains('village') ||
+      value.contains('hameau') ||
+      value.contains('rural');
+}
+
+int pinPlaceMismatchThresholdMeters(String? kind) => isRuralPlaceKind(kind)
+    ? AppConfig.pinPlaceMismatchRuralMeters
+    : AppConfig.pinPlaceMismatchUrbanMeters;
+
+/// Sources de position signalant une localisation simulée.
+bool isMockLocationSource(String? source) {
+  final value = (source ?? '').toLowerCase().trim();
+  return value == 'mock' ||
+      value == 'mocked' ||
+      value == 'simulated' ||
+      value == 'simulation';
+}
+
+/// `location_source` accepté par le backend : `mock` reste une métadonnée
+/// locale (`CityAreaSelection.coordinateSource`) et n'est jamais envoyé comme
+/// source de position API.
+String apiLocationSource(String coordinateSource) =>
+    isMockLocationSource(coordinateSource) ? 'manual' : coordinateSource;
+
+/// Message d'échec partagé par la demande GPS et le dialogue de repli manuel.
+String locationFailureMessage(
+  LocationFailure failure, {
+  bool permanentlyDenied = false,
+}) =>
+    switch (failure) {
+      LocationFailure.serviceDisabled =>
+        'Localisation indisponible : activez le GPS de votre appareil.',
+      LocationFailure.permissionDenied => permanentlyDenied
+          ? 'Autorisation de localisation refusée définitivement : '
+              'modifiez-la dans les réglages de l\'application.'
+          : 'Localisation refusée : autorisez l\'accès à votre position '
+              'dans les réglages.',
+      LocationFailure.unavailable =>
+        'Position introuvable : le GPS n\'a pas répondu dans les 12 secondes. '
+            'Réessayez ou choisissez le lieu manuellement.',
+    };
 
 /// Lieu choisi : ville + quartier, éventuellement accompagnés de coordonnées
 /// (position GPS ou centre du quartier), de la référence officielle IGN et de
@@ -24,6 +105,8 @@ class CityAreaSelection {
     this.longitude,
     this.geo,
     this.place,
+    this.coordinateSource,
+    this.precisionM,
   });
 
   final String? city;
@@ -41,9 +124,19 @@ class CityAreaSelection {
   /// Objet structuré (IDs + noms) réutilisable par le backend.
   final PlaceSelection? place;
 
+  /// Origine des coordonnées : `gps`, `map`, `geocoded`, `manual` ou `mock`.
+  /// Métadonnée locale : elle n'écrase aucune autre notion de position et
+  /// n'est pas transmise comme `location_source` à l'API.
+  final String? coordinateSource;
+
+  /// Précision horizontale relevée (mètres), si elle est connue.
+  final double? precisionM;
+
   bool get hasCoordinates => latitude != null && longitude != null;
 
   bool get isGps => hasCoordinates && city == null;
+
+  bool get isMock => isMockLocationSource(coordinateSource);
 }
 
 /// Ouvre le sélecteur de lieu.
@@ -104,12 +197,34 @@ class _CityAreaPickerSheet extends StatefulWidget {
 
 class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
   late Future<_PickerSource> _source;
+  final MapController _mapController = MapController();
+  Timer? _reverseDebounce;
   bool _locating = false;
+  bool _reversing = false;
+  bool _pinDragMode = false;
+
+  /// Pin confirmé : source de vérité des coordonnées, même après reverse.
+  GeoPoint? _pin;
+  GeoPlace? _pinPlace;
+  String? _pinCountryCode;
+  String? _pinSource;
+  double? _pinAccuracyM;
+  DateTime? _pinRecordedAt;
+  bool _pinIsMock = false;
+  String? _pinWarning;
+  int _hierarchyGeneration = 0;
 
   @override
   void initState() {
     super.initState();
     _source = _loadSource();
+  }
+
+  @override
+  void dispose() {
+    _reverseDebounce?.cancel();
+    _mapController.dispose();
+    super.dispose();
   }
 
   Future<_PickerSource> _loadSource() async {
@@ -130,8 +245,37 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
     });
   }
 
+  /// Vérifications fines (service, autorisation définitive) en plus de
+  /// [LocationService], qui demande l'autorisation et gère le timeout 12 s.
   Future<void> _useMyPosition() async {
+    if (_locating) {
+      return;
+    }
     setState(() => _locating = true);
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        if (mounted) {
+          await _showLocationFailure(
+            LocationFailure.serviceDisabled,
+          );
+        }
+        return;
+      }
+      final permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          await _showLocationFailure(
+            LocationFailure.permissionDenied,
+            permanentlyDenied: true,
+          );
+        }
+        return;
+      }
+    } catch (_) {
+      // Plateforme indisponible : LocationService lève l'erreur exploitée
+      // ci-dessous, sans bloquer le repli manuel.
+    }
+
     final result = await LocationService.locate();
     if (!mounted) {
       return;
@@ -140,72 +284,198 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
 
     final geo = result.geo;
     if (geo == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_failureMessage(result.failure)),
-          backgroundColor: AppColors.red,
-        ),
+      await _showLocationFailure(
+        result.failure ?? LocationFailure.unavailable,
       );
       return;
     }
 
-    // Le géocodage inverse officiel est tenté côté serveur : jamais de
-    // localité inventée si le point est hors référentiel.
-    GeoPlace? place;
+    final mocked = await _isMockedPosition(geo);
+    if (!mounted) {
+      return;
+    }
+    await _applyGpsPin(geo, mocked: mocked);
+  }
+
+  /// geolocator 14.0.2 expose `Position.isMocked` (vérifié dans pubspec.lock).
+  /// On l'utilise dès que disponible (Android notably) ; sinon on se fie à
+  /// `location_source` renvoyé par le géocodage inverse officiel.
+  Future<bool> _isMockedPosition(GeoResult geo) async {
+    if (isMockLocationSource(geo.source)) {
+      return true;
+    }
     try {
-      place = await widget.repository.reverse(geo.latitude, geo.longitude);
+      final position = await Geolocator.getLastKnownPosition();
+      return position?.isMocked ?? false;
     } catch (_) {
-      // Les coordonnées brutes restent exploitables sans rattachement administratif.
+      return false;
     }
+  }
+
+  Future<void> _showLocationFailure(
+    LocationFailure failure, {
+    bool permanentlyDenied = false,
+  }) async {
     if (!mounted) {
       return;
     }
-
-    final path = place?.path ?? const [];
-    final placeCountry = place?.components['country'];
-    final countryCode = placeCountry == null
-        ? null
-        : (await _countryCode(placeCountry));
-    if (!mounted) {
-      return;
-    }
-
-    final isLocality = place?.isLocality == true;
-    final structured = place == null
-        ? null
-        : PlaceSelection.fromPlace(
-            place,
-            paysCode: countryCode,
-            paysNom: placeCountry,
-            adresseComplement: widget.initialAddress ?? '',
-          );
-    final label = structured?.displayLabel;
-    Navigator.of(context).pop(
-      CityAreaSelection(
-        city: label == null || label.isEmpty
-            ? (isLocality && path.length > 1
-                  ? path[path.length - 2]
-                  : place?.name ?? geo.city)
-            : label,
-        area: label == null || label.isEmpty
-            ? (isLocality ? place?.name : geo.area)
-            : structured?.quartierNom,
-        displayLabel: structured?.displayLabel,
-        latitude: geo.latitude,
-        longitude: geo.longitude,
-        geo:
-            place?.toSelection(countryCode, source: 'gps') ??
-            GeoReferenceSelection(
-              countryCode: countryCode,
-              latitude: geo.latitude,
-              longitude: geo.longitude,
-              accuracyM: geo.accuracyM,
-              source: 'gps',
-              recordedAt: geo.recordedAt,
+    // Arrêter le spinner avant d'ouvrir le dialogue : `pumpAndSettle` et
+    // l'utilisateur ne doivent pas rester bloqués sur une animation infinie.
+    setState(() => _locating = false);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Position indisponible'),
+        content: Text(
+          locationFailureMessage(
+            failure,
+            permanentlyDenied: permanentlyDenied,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Choisir manuellement'),
+          ),
+          if (failure == LocationFailure.serviceDisabled)
+            TextButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                unawaited(Geolocator.openLocationSettings());
+              },
+              child: const Text('Réglages GPS'),
+            )
+          else if (failure == LocationFailure.permissionDenied)
+            TextButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                unawaited(Geolocator.openAppSettings());
+              },
+              child: const Text('Réglages'),
             ),
-        place: structured,
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              unawaited(_useMyPosition());
+            },
+            child: const Text('Réessayer'),
+          ),
+        ],
       ),
     );
+  }
+
+  Future<void> _applyGpsPin(GeoResult geo, {required bool mocked}) async {
+    final point = GeoPoint(geo.latitude, geo.longitude);
+    setState(() {
+      _pin = point;
+      _pinSource = mocked ? 'mock' : 'gps';
+      _pinIsMock = mocked;
+      _pinAccuracyM = geo.accuracyM;
+      _pinRecordedAt = geo.recordedAt;
+      _pinPlace = null;
+      _pinCountryCode = null;
+      _pinWarning = null;
+      _pinDragMode = false;
+      _hierarchyGeneration++;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _mapController.move(point.latLng, 14);
+      }
+    });
+
+    if (!isBeninPosition(point.latitude, point.longitude)) {
+      _discardPin('Position hors du Bénin ou introuvable');
+      return;
+    }
+    await _reversePin(point, country: AppConfig.beninCountryCode);
+  }
+
+  /// Déplacement du pin (tap ou mode « Ajuster le pin ») : le reverse est
+  /// relancé après une courte accalmie, jamais à chaque image de drag.
+  void _movePin(LatLng latLng) {
+    final point = GeoPoint(latLng.latitude, latLng.longitude);
+    if (_pin == point) {
+      return;
+    }
+    setState(() {
+      _pin = point;
+      _pinSource = 'map';
+      _pinIsMock = false;
+      _pinAccuracyM = null;
+      _pinRecordedAt = null;
+      _pinWarning = null;
+      _pinPlace = null;
+      _reversing = true;
+    });
+    _reverseDebounce?.cancel();
+    _reverseDebounce = Timer(
+      const Duration(milliseconds: 450),
+      () => _reversePin(point),
+    );
+  }
+
+  Future<void> _reversePin(GeoPoint point, {String? country}) async {
+    setState(() => _reversing = true);
+    GeoPlace? place;
+    try {
+      place = await widget.repository.reverse(
+        point.latitude,
+        point.longitude,
+        country: country ?? AppConfig.beninCountryCode,
+      );
+    } catch (_) {
+      place = null;
+    }
+    if (!mounted) {
+      return;
+    }
+
+    final communeId = place?.componentId('commune');
+    if (place == null ||
+        communeId == null ||
+        communeId.isEmpty ||
+        !isBeninPosition(point.latitude, point.longitude)) {
+      _discardPin('Position hors du Bénin ou introuvable');
+      return;
+    }
+
+    final countryCode =
+        await _countryCode(place.components['country'] ?? 'Bénin') ??
+        AppConfig.beninCountryCode;
+    if (!mounted) {
+      return;
+    }
+    final mockFallback = isMockLocationSource(place.locationSource) ||
+        place.isMocked == true;
+    setState(() {
+      _reversing = false;
+      _pinPlace = place;
+      _pinCountryCode = countryCode;
+      if (mockFallback) {
+        _pinIsMock = true;
+        _pinSource = 'mock';
+      }
+      _hierarchyGeneration++;
+    });
+  }
+
+  void _discardPin(String message) {
+    _reverseDebounce?.cancel();
+    setState(() {
+      _pin = null;
+      _pinPlace = null;
+      _pinCountryCode = null;
+      _pinSource = null;
+      _pinAccuracyM = null;
+      _pinRecordedAt = null;
+      _pinIsMock = false;
+      _pinDragMode = false;
+      _reversing = false;
+      _pinWarning = message;
+      _hierarchyGeneration++;
+    });
   }
 
   Future<String?> _countryCode(String name) async {
@@ -222,14 +492,6 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
     }
     return null;
   }
-
-  static String _failureMessage(LocationFailure? failure) => switch (failure) {
-    LocationFailure.serviceDisabled =>
-      'Localisation indisponible : activez le GPS de votre appareil.',
-    LocationFailure.permissionDenied =>
-      'Localisation refusée : autorisez l\'accès à votre position dans les réglages.',
-    _ => 'Position introuvable pour le moment.',
-  };
 
   @override
   Widget build(BuildContext context) {
@@ -286,9 +548,102 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.my_location),
-                    label: Text(context.tr('Autour de moi')),
+                    label: Text(context.tr('Utiliser ma position actuelle')),
                     onPressed: _locating ? null : _useMyPosition,
                   ),
+                ),
+              ),
+            if (widget.includeGps && _pin != null) ...[
+              const SizedBox(height: 6),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: _PinMap(
+                  controller: _mapController,
+                  pin: _pin!,
+                  dragMode: _pinDragMode,
+                  onPinMoved: _movePin,
+                ),
+              ),
+              if (_reversing)
+                const LinearProgressIndicator(minHeight: 2),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: Icon(
+                        _pinDragMode ? Icons.check : Icons.open_with,
+                        size: 20,
+                      ),
+                      tooltip: context.tr(
+                        _pinDragMode ? 'Terminer le déplacement' : 'Ajuster le pin',
+                      ),
+                      onPressed: () =>
+                          setState(() => _pinDragMode = !_pinDragMode),
+                    ),
+                    Expanded(
+                      child: Text(
+                        _pinPlace == null
+                            ? ''
+                            : PlaceSelection.fromPlace(
+                                _pinPlace!,
+                                paysCode: _pinCountryCode,
+                                adresseComplement: widget.initialAddress ?? '',
+                              ).displayLabel,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: Text(context.tr('Réessayer')),
+                      onPressed: _locating ? null : _useMyPosition,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (_pinWarning != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                child: Text(
+                  context.tr(_pinWarning!),
+                  style: const TextStyle(color: AppColors.red, fontSize: 12),
+                ),
+              ),
+            if (isImprecisePosition(_pinAccuracyM))
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                child: Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text(
+                      'Position peu précise',
+                      style: TextStyle(color: AppColors.red, fontSize: 12),
+                    ),
+                    TextButton(
+                      onPressed: _locating ? null : _useMyPosition,
+                      child: Text(context.tr('Réessayer')),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _pinDragMode = true),
+                      child: Text(context.tr('Ajuster le pin')),
+                    ),
+                  ],
+                ),
+              ),
+            if (_pin != null && _pinIsMock)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                child: Text(
+                  context.tr(
+                    'Position simulée détectée : confirmez manuellement le lieu.',
+                  ),
+                  style: const TextStyle(color: AppColors.red, fontSize: 12),
                 ),
               ),
             const SizedBox(height: 8),
@@ -307,11 +662,22 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
                     );
                   }
                   return _GeoHierarchyPicker(
+                    key: ValueKey(_hierarchyGeneration),
                     countries: source.countries,
                     initialCity: widget.initialCity,
                     initialArea: widget.initialArea,
                     initialAddress: widget.initialAddress,
                     repository: widget.repository,
+                    pinPlace: _pinPlace,
+                    pinPoint: _pin,
+                    pinCountryCode: _pinCountryCode,
+                    pinSource: _pinSource,
+                    pinAccuracyM: _pinAccuracyM,
+                    pinRecordedAt: _pinRecordedAt,
+                    pinIsMock: _pinIsMock,
+                    onPinDiscarded: _pin == null
+                        ? null
+                        : () => _discardPin('Choisissez le pays manuellement.'),
                     onSelected: (selection) =>
                         Navigator.of(context).pop(selection),
                   );
@@ -330,6 +696,92 @@ class _PickerSource {
 
   final List<GeoCountry> countries;
   final Object? error;
+}
+
+/// Carte du pin, construite avec la même pile FlutterMap / tuiles que
+/// `shared/widgets/app_map.dart` (aucune dépendance supplémentaire).
+/// Un tap déplace le pin ; en mode [dragMode], le glisser de la carte déplace
+/// le pin maintenu au centre.
+class _PinMap extends StatelessWidget {
+  const _PinMap({
+    required this.controller,
+    required this.pin,
+    required this.dragMode,
+    required this.onPinMoved,
+  });
+
+  final MapController controller;
+  final GeoPoint pin;
+  final bool dragMode;
+  final ValueChanged<LatLng> onPinMoved;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+      child: SizedBox(
+        height: 180,
+        width: double.infinity,
+        child: Stack(
+          children: [
+            FlutterMap(
+              mapController: controller,
+              options: MapOptions(
+                initialCenter: pin.latLng,
+                initialZoom: 14,
+                onTap: (_, latLng) => onPinMoved(latLng),
+                onPositionChanged: (camera, hasGesture) {
+                  if (dragMode && hasGesture) {
+                    onPinMoved(camera.center);
+                  }
+                },
+                interactionOptions: InteractionOptions(
+                  flags: dragMode
+                      ? InteractiveFlag.drag
+                      : InteractiveFlag.all & ~InteractiveFlag.rotate,
+                ),
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate: AppConfig.mapTileUrl,
+                  userAgentPackageName: 'com.beninfood.beninfood',
+                  maxNativeZoom: 19,
+                ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: pin.latLng,
+                      width: 36,
+                      height: 36,
+                      child: const Icon(
+                        Icons.place,
+                        size: 36,
+                        color: AppColors.orange,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const Positioned(
+              left: 4,
+              bottom: 4,
+              child: DecoratedBox(
+                decoration: BoxDecoration(color: Color(0xCCFFFFFF)),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  child: Text(
+                    AppConfig.mapAttribution,
+                    style: TextStyle(fontSize: 9, color: AppColors.textSecondary),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _EmptyPicker extends StatelessWidget {
@@ -369,12 +821,21 @@ class _EmptyPicker extends StatelessWidget {
 /// lorsqu'on remonte d'un niveau.
 class _GeoHierarchyPicker extends StatefulWidget {
   const _GeoHierarchyPicker({
+    super.key,
     required this.countries,
     required this.initialCity,
     required this.initialArea,
     required this.initialAddress,
     required this.repository,
     required this.onSelected,
+    this.pinPlace,
+    this.pinPoint,
+    this.pinCountryCode,
+    this.pinSource,
+    this.pinAccuracyM,
+    this.pinRecordedAt,
+    this.pinIsMock = false,
+    this.onPinDiscarded,
   });
 
   final List<GeoCountry> countries;
@@ -383,6 +844,17 @@ class _GeoHierarchyPicker extends StatefulWidget {
   final String? initialAddress;
   final LocationRepository repository;
   final ValueChanged<CityAreaSelection> onSelected;
+
+  /// Pin validé par la carte : ses coordonnées priment sur le centroïde
+  /// renvoyé par le géocodage inverse.
+  final GeoPlace? pinPlace;
+  final GeoPoint? pinPoint;
+  final String? pinCountryCode;
+  final String? pinSource;
+  final double? pinAccuracyM;
+  final DateTime? pinRecordedAt;
+  final bool pinIsMock;
+  final VoidCallback? onPinDiscarded;
 
   @override
   State<_GeoHierarchyPicker> createState() => _GeoHierarchyPickerState();
@@ -468,15 +940,79 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
     // venir d'un ancien seeder) ne pré-remplit la recherche.
     _globalSearch.clear();
     _resetHierarchy();
+    _applyPinPlace();
   }
 
   GeoCountry _initialCountry() {
     for (final country in widget.countries) {
-      if (country.code == 'BJ') {
+      if (country.code == AppConfig.beninCountryCode) {
         return country;
       }
     }
     return widget.countries.first;
+  }
+
+  /// Pré-remplit département / commune / arrondissement et la localité avec
+  /// les IDs officiels du reverse. Lorsque seul commune/arrondissement est
+  /// connu, les localités restent à choisir dans la liste filtrée par le parent.
+  void _applyPinPlace() {
+    final place = widget.pinPlace;
+    if (place == null || _country.code != AppConfig.beninCountryCode) {
+      return;
+    }
+    String? parentId;
+    for (var index = 0; index < _country.hierarchy.length; index++) {
+      final slug = _country.hierarchy[index].slug;
+      final id = place.componentId(slug);
+      if (id == null || id.isEmpty) {
+        break;
+      }
+      _divisionTokens[index]?.cancel();
+      _divisionTokens[index] = null;
+      _levelDebounces[index]?.cancel();
+      final division = GeoDivision(
+        id: id,
+        countryId: place.componentId('country') ?? _country.id,
+        parentId: parentId,
+        level: slug,
+        code: place.components['${slug}_code'] ?? '',
+        name: place.components[slug] ?? id,
+        path: place.path,
+      );
+      _selectedDivisions[index] = division;
+      _divisionItems[index] = [division];
+      _divisionMeta[index] = const GeoPageMeta();
+      _divisionPage[index] = 1;
+      _divisionQuery[index] = '';
+      _divisionStatus[index] = _SectionStatus.ready;
+      _divisionErrors[index] = null;
+      parentId = id;
+    }
+
+    final localityId = place.isLocality ? place.id : place.componentId('locality');
+    if (localityId != null && localityId.isNotEmpty) {
+      _localityToken?.cancel();
+      _localityToken = null;
+      final locality = GeoLocality(
+        id: localityId,
+        countryId: place.componentId('country') ?? _country.id,
+        divisionId: parentId ?? '',
+        code: place.code ?? '',
+        name: place.isLocality
+            ? place.name
+            : (place.components['locality'] ?? place.name),
+        kind: place.localityKind,
+        latitude: place.latitude,
+        longitude: place.longitude,
+      );
+      _locality = locality;
+      _localityItems = [locality];
+      _localityMeta = const GeoPageMeta();
+      _localityStatus = _SectionStatus.ready;
+      _localityError = null;
+    } else if (_localitiesReady) {
+      _startLocalityLoad();
+    }
   }
 
   @override
@@ -720,6 +1256,10 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
     if (country == null || country.code == _country.code) {
       return;
     }
+    if (widget.pinPlace != null && country.code != AppConfig.beninCountryCode) {
+      // Un pin du référentiel béninois ne doit pas être rattaché à un autre pays.
+      widget.onPinDiscarded?.call();
+    }
     for (final controller in _levelSearchControllers) {
       controller.dispose();
     }
@@ -922,21 +1462,38 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
     }
   }
 
+  /// Origine de coordinate_source : le pin reste la source de vérité, aucun
+  /// résultat de reverse ne peut écraser ses coordonnées.
+  String _coordinateSource(String fallback) {
+    final pin = widget.pinPoint;
+    if (pin == null) {
+      return fallback;
+    }
+    return widget.pinIsMock ? 'mock' : (widget.pinSource ?? 'gps');
+  }
+
+  double? get _pinPrecision =>
+      widget.pinPoint == null ? null : widget.pinAccuracyM;
+
   CityAreaSelection _hierarchySelection({GeoLocality? locality}) {
     final division = _deepestDivision;
+    final selectedLocality = locality ?? _locality;
     final place = PlaceSelection.fromHierarchy(
       pays: _country.code,
       paysNom: _country.name,
       levels: _country.hierarchy.map((level) => level.slug).toList(),
       divisions: _selectedDivisions,
-      locality: locality ?? _locality,
+      locality: selectedLocality,
       adresseComplement: widget.initialAddress ?? '',
     );
-    final latitude = (locality ?? _locality)?.latitude ?? division?.latitude;
-    final longitude = (locality ?? _locality)?.longitude ?? division?.longitude;
+    final latitude =
+        widget.pinPoint?.latitude ?? selectedLocality?.latitude ?? division?.latitude;
+    final longitude =
+        widget.pinPoint?.longitude ?? selectedLocality?.longitude ?? division?.longitude;
     final label = place.displayLabel.isEmpty
         ? _country.name
         : place.displayLabel;
+    final source = _coordinateSource('manual');
 
     return CityAreaSelection(
       city: label,
@@ -946,13 +1503,17 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
       longitude: longitude,
       geo: GeoReferenceSelection(
         countryCode: _country.code,
-        divisionId: (locality ?? _locality)?.divisionId ?? division?.id,
-        localityId: (locality ?? _locality)?.id,
+        divisionId: selectedLocality?.divisionId ?? division?.id,
+        localityId: selectedLocality?.id,
         latitude: latitude,
         longitude: longitude,
-        source: 'manual',
+        accuracyM: _pinPrecision,
+        source: apiLocationSource(source),
+        recordedAt: widget.pinPoint == null ? null : widget.pinRecordedAt,
       ),
       place: place,
+      coordinateSource: source,
+      precisionM: _pinPrecision,
     );
   }
 
@@ -966,14 +1527,34 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
     final label = structured.displayLabel.isEmpty
         ? place.name
         : structured.displayLabel;
+    final pin = widget.pinPoint;
+    final latitude = pin?.latitude ?? place.latitude;
+    final longitude = pin?.longitude ?? place.longitude;
+    final source = _coordinateSource('geocoded');
+
     return CityAreaSelection(
       city: label,
       area: structured.quartierNom,
       displayLabel: label,
-      latitude: place.latitude,
-      longitude: place.longitude,
-      geo: place.toSelection(_country.code, source: 'geocoded'),
+      latitude: latitude,
+      longitude: longitude,
+      geo: place.id.isEmpty
+          ? null
+          : GeoReferenceSelection(
+              countryCode: _country.code,
+              divisionId: place.isLocality ? null : place.id,
+              localityId: place.isLocality
+                  ? place.id
+                  : place.componentId('locality'),
+              latitude: latitude,
+              longitude: longitude,
+              accuracyM: _pinPrecision,
+              source: apiLocationSource(source),
+              recordedAt: pin == null ? null : widget.pinRecordedAt,
+            ),
       place: structured,
+      coordinateSource: source,
+      precisionM: _pinPrecision,
     );
   }
 
@@ -982,13 +1563,118 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
   }
 
   bool get _canValidate =>
-      _pendingPlace != null || _deepestDivisionIndex != null;
+      (widget.pinPoint == null || widget.pinPlace != null) &&
+      (_pendingPlace != null || _deepestDivisionIndex != null);
 
-  void _validateSelection() {
-    final pending = _pendingPlace;
-    widget.onSelected(
-      pending == null ? _hierarchySelection() : _placeSelection(pending),
+  /// Distance entre le point détecté et le lieu réellement choisi dans la
+  /// liste (avant tout remplacement des coordonnées par le pin).
+  double? get _pinChosenDistanceMeters {
+    final pin = widget.pinPoint;
+    if (pin == null) {
+      return null;
+    }
+    // Le référentiel peut ne pas fournir de centroïde pour une division
+    // pré-remplie : le centre renvoyé par le reverse sert alors de repère.
+    final pinPlace = widget.pinPlace;
+    final latitude = _pendingPlace?.latitude ??
+        _locality?.latitude ??
+        _deepestDivision?.latitude ??
+        pinPlace?.latitude;
+    final longitude = _pendingPlace?.longitude ??
+        _locality?.longitude ??
+        _deepestDivision?.longitude ??
+        pinPlace?.longitude;
+    if (latitude == null || longitude == null) {
+      return null;
+    }
+    return pinPlaceDistanceMeters(
+      pin.latitude,
+      pin.longitude,
+      latitude,
+      longitude,
     );
+  }
+
+  String? get _pinChosenKind => _pendingPlace?.localityKind ?? _locality?.kind;
+
+  CityAreaSelection _detectedSelection() {
+    final place = widget.pinPlace;
+    return place == null ? _hierarchySelection() : _placeSelection(place);
+  }
+
+  Future<bool?> _showMismatchDialog(double meters, int threshold) {
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Lieu et position incohérents'),
+        content: Text(
+          'Le lieu choisi est à environ ${meters.round()} m du point détecté '
+          '(tolérance : $threshold m). Aucun choix ne sera enregistré '
+          'silencieusement.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Garder le lieu choisi'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Utiliser le lieu détecté'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool?> _confirmMockPosition() {
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Position simulée détectée'),
+        content: const Text(
+          'Cette position ne doit pas servir au calcul du prix. '
+          'Confirmez manuellement si vous souhaitez conserver ce lieu.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Annuler'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Confirmer manuellement'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _validateSelection() async {
+    var selection = _pendingPlace == null
+        ? _hierarchySelection()
+        : _placeSelection(_pendingPlace!);
+
+    final distance = _pinChosenDistanceMeters;
+    if (distance != null) {
+      final threshold = pinPlaceMismatchThresholdMeters(_pinChosenKind);
+      if (distance > threshold) {
+        final keepChosen = await _showMismatchDialog(distance, threshold);
+        if (!mounted || keepChosen == null) {
+          return;
+        }
+        if (!keepChosen) {
+          selection = _detectedSelection();
+        }
+      }
+    }
+
+    if (selection.isMock) {
+      final confirmed = await _confirmMockPosition();
+      if (!mounted || confirmed != true) {
+        return;
+      }
+    }
+    widget.onSelected(selection);
   }
 
   @override

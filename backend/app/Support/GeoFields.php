@@ -7,6 +7,7 @@ use App\Models\GeoDivision;
 use App\Models\GeoLocality;
 use App\Services\GeocodingService;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -20,7 +21,7 @@ use Illuminate\Validation\ValidationException;
 final class GeoFields
 {
     /** Sources acceptées pour une position. */
-    public const SOURCES = ['gps', 'map', 'geocoded', 'manual'];
+    public const SOURCES = ['gps', 'map', 'geocoded', 'manual', 'mock'];
 
     /**
      * Règles de validation des champs géographiques communs.
@@ -37,6 +38,9 @@ final class GeoFields
             'country_code' => $country,
             'division_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_divisions,id'],
             'locality_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_localities,id'],
+            'latitude' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['sometimes', 'nullable', 'numeric', 'between:-180,180'],
+            'coordinate_source' => ['sometimes', 'nullable', 'string', 'in:'.implode(',', self::SOURCES)],
             'gps_accuracy_m' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:10000'],
             'location_source' => ['sometimes', 'nullable', 'string', 'in:'.implode(',', self::SOURCES)],
             'location_recorded_at' => ['sometimes', 'nullable', 'date'],
@@ -77,6 +81,10 @@ final class GeoFields
             'place.quartier_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_localities,id'],
             'place.quartier_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
             'place.adresse_complement' => ['sometimes', 'nullable', 'string', 'max:500'],
+            'place.latitude' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
+            'place.longitude' => ['sometimes', 'nullable', 'numeric', 'between:-180,180'],
+            'place.coordinate_source' => ['sometimes', 'nullable', 'string', 'in:'.implode(',', self::SOURCES)],
+            'place.gps_accuracy_m' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:10000'],
         ];
     }
 
@@ -113,6 +121,14 @@ final class GeoFields
         $latitude = self::numeric($data[$latitudeKey] ?? null);
         $longitude = self::numeric($data[$longitudeKey] ?? null);
         $source = isset($data[$sourceKey]) ? (string) $data[$sourceKey] : null;
+
+        if ($latitude !== null || $longitude !== null) {
+            if ($latitude === null || $longitude === null) {
+                throw self::error($latitudeKey, 'Latitude et longitude doivent être fournies ensemble.');
+            }
+
+            self::assertWithinBenin($latitude, $longitude, $latitudeKey);
+        }
 
         $result = [];
         $country = null;
@@ -323,7 +339,60 @@ final class GeoFields
             $result['quartier_nom'] = $locality->name;
         }
 
+        self::assertPlacePointConsistency($result, $place, $countryCode);
+
         return $result;
+    }
+
+    /**
+     * Le pin éventuellement envoyé avec le lieu doit tomber dans le Bénin et
+     * dans la commune / l'arrondissement annoncés. Les noms sont déjà ceux du
+     * référentiel officiel : aucune valeur du seeder ne survit ici.
+     *
+     * @param  array<string, mixed>  $place
+     */
+    private static function assertPlacePointConsistency(array $result, array $place, string $countryCode): void
+    {
+        $latitude = self::numeric($place['latitude'] ?? null);
+        $longitude = self::numeric($place['longitude'] ?? null);
+
+        if ($latitude === null && $longitude === null) {
+            return;
+        }
+
+        if ($latitude === null || $longitude === null) {
+            throw self::error('place.latitude', 'Latitude et longitude doivent être fournies ensemble.');
+        }
+
+        self::assertWithinBenin($latitude, $longitude, 'place.latitude');
+
+        $reverse = app(GeocodingService::class)->reverseLocal($latitude, $longitude, $countryCode);
+
+        if ($reverse === null) {
+            throw self::error('place.latitude', 'Position introuvable dans le référentiel officiel.');
+        }
+
+        $components = is_array($reverse['components'] ?? null) ? $reverse['components'] : [];
+
+        if ($result['commune_id'] !== null
+            && (string) ($components['commune_id'] ?? '') !== (string) $result['commune_id']) {
+            throw self::error('place.latitude', 'La position ne correspond pas à la commune choisie.');
+        }
+
+        if ($result['arrondissement_id'] !== null
+            && (string) ($components['arrondissement_id'] ?? '') !== (string) $result['arrondissement_id']) {
+            throw self::error('place.latitude', 'La position ne correspond pas à l\'arrondissement choisi.');
+        }
+    }
+
+    private static function assertWithinBenin(float $latitude, float $longitude, string $field): void
+    {
+        $bounds = config('beninfood.geography.coordinate_bounds');
+
+        if ($latitude < (float) $bounds['min_latitude'] || $latitude > (float) $bounds['max_latitude']
+            || $longitude < (float) $bounds['min_longitude'] || $longitude > (float) $bounds['max_longitude']) {
+            throw self::error($field, 'Position hors du Bénin.');
+        }
     }
 
     /**
@@ -334,12 +403,193 @@ final class GeoFields
     {
         $divisionId = $place['arrondissement_id'] ?? $place['commune_id'] ?? $place['departement_id'] ?? null;
 
-        return [
+        $input = [
             'country_code' => $place['pays'],
             'division_id' => $divisionId,
             'locality_id' => $place['quartier_id'] ?? null,
             'location_source' => 'manual',
         ];
+
+        if (isset($place['latitude'], $place['longitude'])) {
+            $input['latitude'] = $place['latitude'];
+            $input['longitude'] = $place['longitude'];
+            $input['coordinate_source'] = $place['coordinate_source'] ?? 'map';
+            $input['location_source'] = $place['coordinate_source'] ?? 'map';
+            $input['gps_accuracy_m'] = $place['gps_accuracy_m'] ?? null;
+        }
+
+        return $input;
+    }
+
+    /**
+     * Résout des coordonnées utilisables avec la priorité :
+     * pin GPS/map confirmé > quartier > arrondissement > commune.
+     *
+     * Aucune coordonnée n'est inventée : les niveaux administratifs renvoient
+     * leur point de référence IGN avec la précision correspondante. Une position
+     * simulée n'est jamais utilisée pour le prix, elle est seulement signalée.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{latitude: float, longitude: float, source: string, precision_m: int, mock: bool, resolved_from: ?string}|null
+     */
+    public static function resolveCoordinates(array $data, ?Model $model = null): ?array
+    {
+        $latitude = self::numeric($data['latitude'] ?? null);
+        $longitude = self::numeric($data['longitude'] ?? null);
+        $source = (string) ($data['coordinate_source'] ?? $data['location_source'] ?? 'manual');
+        $mock = $source === 'mock';
+        $countryCode = $data['pays'] ?? $data['country_code'] ?? null;
+        $place = is_array($data['place'] ?? null) ? $data['place'] : [];
+        $hasPlace = ($place['quartier_id'] ?? null) !== null
+            || ($place['arrondissement_id'] ?? null) !== null
+            || ($place['commune_id'] ?? null) !== null;
+        // Une division ou une localité explicitement sélectionnée vaut
+        // référence officielle même si le référentiel local n'a pas encore de
+        // polygone permettant le géocodage inversé automatique.
+        $hasOfficialReference = $hasPlace
+            || ($data['division_id'] ?? null) !== null
+            || ($data['locality_id'] ?? null) !== null;
+        $structured = $countryCode !== null
+            || $hasPlace
+            || in_array($source, ['gps', 'map', 'geocoded'], true);
+
+        if ($latitude !== null && $longitude !== null && ! $mock) {
+            // Les coordonnées historiques sans pays ni référence officielle
+            // restent utilisables, mais sont marquées à revoir. Les nouveaux
+            // flux (GPS, carte, géocodage, `place_*`) sont, eux, vérifiés :
+            // un point sans aucune division officielle (mer, lac, hors du
+            // référentiel) est refusé plutôt que tarifé à l'aveugle.
+            $unverified = ! $structured;
+
+            if ($structured) {
+                self::assertWithinBenin($latitude, $longitude, 'latitude');
+
+                if ($countryCode !== null || $hasPlace) {
+                    $reverse = app(GeocodingService::class)->reverseLocal($latitude, $longitude, $countryCode);
+
+                    if ($reverse === null && ! $hasOfficialReference) {
+                        throw self::error('latitude', 'Position introuvable dans le référentiel officiel.');
+                    }
+
+                    if (($place['quartier_id'] ?? null) !== null) {
+                        $unverified = $reverse === null
+                            || (string) ($reverse['locality'] ?? '') !== (string) $place['quartier_id'];
+                    } elseif ($reverse === null) {
+                        $unverified = true;
+                    }
+                }
+            }
+
+            $accuracy = self::numeric($data['gps_accuracy_m'] ?? null);
+            $precisionKey = in_array($source, ['gps', 'map', 'geocoded', 'manual'], true) ? $source : 'map';
+            $precision = $accuracy !== null && $source === 'gps'
+                ? (int) round($accuracy)
+                : (int) config('beninfood.geography.coordinate_precision_m.'.$precisionKey, 50);
+
+            return [
+                'latitude' => $latitude,
+                'longitude' => $longitude,
+                'source' => $source,
+                'precision_m' => $precision,
+                'mock' => false,
+                'resolved_from' => null,
+                'needs_review' => $unverified,
+            ];
+        }
+
+        $localityId = $place['quartier_id'] ?? self::modelAttribute($model, 'place_quartier_id');
+        $arrondissementId = $place['arrondissement_id'] ?? self::modelAttribute($model, 'place_arrondissement_id');
+        $communeId = $place['commune_id'] ?? self::modelAttribute($model, 'place_commune_id');
+
+        if ($localityId !== null && $localityId !== '') {
+            $point = self::cachedLocality((int) $localityId);
+            $resolvedFrom = 'quartier';
+        } elseif ($arrondissementId !== null && $arrondissementId !== '') {
+            $point = self::cachedDivision((int) $arrondissementId);
+            $resolvedFrom = 'arrondissement';
+        } elseif ($communeId !== null && $communeId !== '') {
+            $point = self::cachedDivision((int) $communeId);
+            $resolvedFrom = 'commune';
+        } else {
+            throw self::error('latitude', 'Aucune coordonnée valide et aucun lieu officiel (quartier, arrondissement ou commune) disponible.');
+        }
+
+        if ($point === null) {
+            throw self::error('latitude', 'Le lieu officiel sélectionné n\'a pas de coordonnées de référence.');
+        }
+
+        return [
+            'latitude' => $point['latitude'],
+            'longitude' => $point['longitude'],
+            'source' => $mock ? 'mock' : $resolvedFrom,
+            'precision_m' => (int) config('beninfood.geography.coordinate_precision_m.'.$resolvedFrom, 5000),
+            'mock' => $mock,
+            'resolved_from' => $resolvedFrom,
+        ];
+    }
+
+    /**
+     * Métadonnées à enregistrer à côté d'une coordonnée résolue.
+     *
+     * @param  array<string, mixed>  $coordinates
+     * @return array<string, mixed>
+     */
+    public static function coordinateMeta(array $coordinates): array
+    {
+        $source = (string) ($coordinates['source'] ?? 'manual');
+        $precision = self::numeric($coordinates['precision_m'] ?? null);
+        $lowPrecision = in_array($source, (array) config('beninfood.geography.low_precision_sources', []), true)
+            || ($precision !== null && $precision > (int) config('beninfood.geography.low_precision_max_m', 300))
+            || (bool) ($coordinates['needs_review'] ?? false);
+
+        return [
+            'coordinate_source' => $source,
+            'precision_m' => $precision ?? 0,
+            'precision_low' => $lowPrecision,
+            'needs_review' => $lowPrecision,
+        ];
+    }
+
+    /**
+     * @return array{latitude: float, longitude: float}|null
+     */
+    private static function cachedLocality(int $id): ?array
+    {
+        return Cache::remember('geo:coords:locality:'.$id, self::cacheTtl(), static function () use ($id): ?array {
+            $locality = GeoLocality::query()->active()->find($id);
+
+            if ($locality === null || $locality->latitude === null || $locality->longitude === null) {
+                return null;
+            }
+
+            return ['latitude' => (float) $locality->latitude, 'longitude' => (float) $locality->longitude];
+        });
+    }
+
+    /**
+     * @return array{latitude: float, longitude: float}|null
+     */
+    private static function cachedDivision(int $id): ?array
+    {
+        return Cache::remember('geo:coords:division:'.$id, self::cacheTtl(), static function () use ($id): ?array {
+            $division = GeoDivision::query()->active()->find($id);
+
+            if ($division === null || $division->center_latitude === null || $division->center_longitude === null) {
+                return null;
+            }
+
+            return ['latitude' => (float) $division->center_latitude, 'longitude' => (float) $division->center_longitude];
+        });
+    }
+
+    private static function cacheTtl(): int
+    {
+        return (int) config('beninfood.geography.cache_ttl', 3600);
+    }
+
+    private static function modelAttribute(?Model $model, string $key): mixed
+    {
+        return $model?->getAttribute($key);
     }
 
     /**
@@ -392,6 +642,7 @@ final class GeoFields
             'quartier_id' => $locality?->id ?? $model->getAttribute('place_quartier_id'),
             'quartier_nom' => $locality?->name ?? $model->getAttribute('place_quartier_name'),
             'adresse_complement' => $model->getAttribute('place_address_complement'),
+            'precision_low' => $locality === null && ($arrondissement !== null || $commune !== null),
         ];
     }
 
@@ -429,6 +680,12 @@ final class GeoFields
         $recordedAt = array_key_exists($recordedAtKey, $model->getAttributes())
             ? $model->getAttribute($recordedAtKey)
             : null;
+        $sourceKey = $prefix === 'pickup_' ? 'pickup_coordinate_source' : $prefix.'coordinate_source';
+        $precisionKey = $prefix === 'pickup_' ? 'pickup_precision_m' : $prefix.'precision_m';
+        $source = $model->getAttribute($sourceKey) ?? $model->getAttribute('location_source');
+        $precision = self::numeric($model->getAttribute($precisionKey));
+        $precisionLow = in_array((string) $source, (array) config('beninfood.geography.low_precision_sources', []), true)
+            || ($precision !== null && $precision > (int) config('beninfood.geography.low_precision_max_m', 300));
 
         return [
             'country' => $country === null ? null : [
@@ -450,6 +707,10 @@ final class GeoFields
             ],
             'geographic_path' => $locality?->displayPath() ?? $division?->displayPath(),
             'gps_accuracy_m' => $model->getAttribute($prefix.'gps_accuracy_m'),
+            'coordinate_source' => $source,
+            'precision_m' => $precision,
+            'precision_low' => $precisionLow,
+            'needs_review' => (bool) $model->getAttribute($prefix === 'pickup_' ? 'pickup_needs_review' : 'needs_review'),
             'location_source' => $model->getAttribute('location_source'),
             'location_recorded_at' => is_object($recordedAt) && method_exists($recordedAt, 'toIso8601String')
                 ? $recordedAt->toIso8601String()

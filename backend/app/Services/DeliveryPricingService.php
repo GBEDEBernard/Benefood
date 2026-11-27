@@ -8,7 +8,10 @@ use App\Models\DeliveryZone;
 use App\Models\DistancePricingRule;
 use App\Models\DriverProfile;
 use App\Models\Vendor;
+use App\Support\Geo;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Throwable;
 
 /**
  * Tarification livraison (M5 — J72/J73).
@@ -20,7 +23,8 @@ use Illuminate\Support\Str;
  */
 class DeliveryPricingService
 {
-    public const EARTH_RADIUS_KM = 6371.0;
+    /** Alias conservé pour les appelants existants ; la valeur vient de Geo. */
+    public const EARTH_RADIUS_KM = Geo::EARTH_RADIUS_KM;
 
     /**
      * Résout la zone de livraison correspondant à l'adresse fournie.
@@ -118,12 +122,13 @@ class DeliveryPricingService
 
         $rate = $this->rateForZone($zone, $vendor->id);
 
-        $distanceKm = $this->distanceKm(
+        $distance = $this->billableDistanceKm(
             $vendor->latitude,
             $vendor->longitude,
             $address['latitude'] ?? null,
             $address['longitude'] ?? null,
         );
+        $distanceKm = $distance['distance_km'] ?? null;
 
         $minimumFee = app(PlatformPricingSettings::class)->get('order_minimum_fee');
         $fallbackFee = app(PlatformPricingSettings::class)->get('order_default_fee');
@@ -138,6 +143,8 @@ class DeliveryPricingService
             'rate' => $rate,
             'delivery_fee' => $distanceKm !== null ? max($minimumFee, $deliveryFee) : $deliveryFee,
             'distance_km' => $distanceKm,
+            'distance_method' => $distance['method'] ?? null,
+            'distance_provider' => $distance['provider'] ?? null,
             'distance_pricing_rule' => $distanceRule['snapshot'] ?? null,
         ];
     }
@@ -162,12 +169,13 @@ class DeliveryPricingService
     /** Frais d'approche pour un point de collecte libre (colis). */
     public function approachQuoteForPoint(DriverProfile $driver, ?float $pickupLatitude, ?float $pickupLongitude): array
     {
-        $distanceKm = $this->distanceKm(
+        $distance = $this->billableDistanceKm(
             $driver->last_latitude,
             $driver->last_longitude,
             $pickupLatitude,
             $pickupLongitude,
         );
+        $distanceKm = $distance['distance_km'] ?? null;
 
         $settings = app(PlatformPricingSettings::class);
         $freeKm = max(0, $settings->get('approach_free_km'));
@@ -186,6 +194,8 @@ class DeliveryPricingService
                 'pickup_latitude' => $pickupLatitude,
                 'pickup_longitude' => $pickupLongitude,
                 'distance_km' => $distanceKm !== null ? round($distanceKm, 3) : null,
+                'distance_method' => $distance['method'] ?? null,
+                'distance_provider' => $distance['provider'] ?? null,
                 'free_km' => $freeKm,
                 'per_km' => $perKm,
                 'billable_km' => round($billableKm, 3),
@@ -336,6 +346,8 @@ class DeliveryPricingService
             'distance_km' => ($quote['distance_km'] ?? null) !== null
                 ? round($quote['distance_km'], 2)
                 : null,
+            'distance_method' => $quote['distance_method'] ?? null,
+            'distance_provider' => $quote['distance_provider'] ?? null,
             'distance_pricing_rule' => $quote['distance_pricing_rule'] ?? null,
             'computed_at' => now()->toIso8601String(),
         ];
@@ -418,6 +430,63 @@ class DeliveryPricingService
         }
 
         return ['name' => $nameScore, 'terms' => $termsScore, 'distance' => $distanceScore];
+    }
+
+    /**
+     * Distance facturée entre deux points : itinéraire routier quand le
+     * fournisseur répond, sinon Haversine × coefficient configurable.
+     *
+     * @return array{distance_km: float, method: string, provider: string}|null
+     */
+    public function billableDistanceKm(mixed $fromLat, mixed $fromLng, mixed $toLat, mixed $toLng): ?array
+    {
+        $directKm = $this->distanceKm($fromLat, $fromLng, $toLat, $toLng);
+
+        if ($directKm === null) {
+            return null;
+        }
+
+        if (! (bool) config('beninfood.delivery_pricing.road_distance_enabled', true)) {
+            return $this->estimatedDistance($directKm);
+        }
+
+        try {
+            $route = app(RoutingService::class)->plan([
+                ['latitude' => (float) $fromLat, 'longitude' => (float) $fromLng],
+                ['latitude' => (float) $toLat, 'longitude' => (float) $toLng],
+            ]);
+
+            $meters = $route['legs'][0]['distance_m'] ?? $route['distance_m'] ?? null;
+            $provider = (string) ($route['provider'] ?? 'unknown');
+
+            // Le tracé « straight » est déjà une ligne droite : il ne compte
+            // pas comme un itinéraire routier réel.
+            if (is_numeric($meters) && (float) $meters > 0 && $provider !== 'straight') {
+                return [
+                    'distance_km' => round((float) $meters / 1000, 3),
+                    'method' => 'road',
+                    'provider' => $provider,
+                ];
+            }
+        } catch (Throwable $exception) {
+            Log::warning('delivery_pricing.routing_failed', ['message' => $exception->getMessage()]);
+        }
+
+        return $this->estimatedDistance($directKm);
+    }
+
+    /**
+     * @return array{distance_km: float, method: string, provider: string}
+     */
+    private function estimatedDistance(float $directKm): array
+    {
+        $coefficient = max(0.1, (float) config('beninfood.delivery_pricing.fallback_distance_coefficient', 1.0));
+
+        return [
+            'distance_km' => round($directKm * $coefficient, 3),
+            'method' => 'estimated',
+            'provider' => 'haversine',
+        ];
     }
 
     /**

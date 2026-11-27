@@ -154,5 +154,40 @@ class AppConfig {
     defaultValue: 2,
   );
 
+  /// Code ISO du référentiel national utilisé pour valider un point sur la carte.
+  static const String beninCountryCode = 'BJ';
+
+  /// Précision GPS maximale acceptée sans avertissement (mètres).
+  /// Au-delà, le sélecteur propose « Réessayer » ou « Ajuster le pin ».
+  static const int gpsMaxAccuracyMeters = int.fromEnvironment(
+    'GPS_MAX_ACCURACY_M',
+    defaultValue: 100,
+  );
+
+  /// Bornes grossières du Bénin : un pin situé en dehors n'est pas rattaché
+  /// automatiquement à une commune (repli manuel obligatoire).
+  static double get beninMinLatitude =>
+      double.parse(const String.fromEnvironment('BENIN_MIN_LAT', defaultValue: '6.2'));
+  static double get beninMaxLatitude =>
+      double.parse(const String.fromEnvironment('BENIN_MAX_LAT', defaultValue: '9.4'));
+  static double get beninMinLongitude =>
+      double.parse(const String.fromEnvironment('BENIN_MIN_LNG', defaultValue: '1.6'));
+  static double get beninMaxLongitude =>
+      double.parse(const String.fromEnvironment('BENIN_MAX_LNG', defaultValue: '3.8'));
+
+  /// Écart maximal toléré entre le pin confirmé et le lieu choisi dans la liste.
+  ///
+  /// 2 km en zone urbaine (quartier), 5 km en zone rurale (village/hameau) :
+  /// au-delà, le sélecteur demande « Garder le lieu choisi » ou
+  /// « Utiliser le lieu détecté » avant toute validation.
+  static const int pinPlaceMismatchUrbanMeters = int.fromEnvironment(
+    'PIN_PLACE_MISMATCH_URBAN_M',
+    defaultValue: 2000,
+  );
+  static const int pinPlaceMismatchRuralMeters = int.fromEnvironment(
+    'PIN_PLACE_MISMATCH_RURAL_M',
+    defaultValue: 5000,
+  );
+
   static String get apiUrl => '$apiBaseUrl/api/$apiVersion';
 }

@@ -52,11 +52,37 @@ Map<String, dynamic> _orderPayload({required String paymentMethod}) => {
 class _CheckoutBackend {
   final List<Map<String, dynamic>> orderBodies = [];
   final List<Map<String, dynamic>> addressBodies = [];
+  final List<Map<String, dynamic>> summaryBodies = [];
   int paymentCreateCalls = 0;
 
   MockClient client() => MockClient((request) async {
     final jsonHeaders = {'content-type': 'application/json'};
     final path = request.url.path;
+
+    if (path.endsWith('/geo/reverse')) {
+      return http.Response(
+        jsonEncode({
+          'data': {
+            'kind': 'locality',
+            'id': '7',
+            'name': 'Fidjrossè',
+            'label': 'Fidjrossè, Cotonou',
+            'latitude': 6.37,
+            'longitude': 2.42,
+            'components': {
+              'country_id': 'BJ',
+              'country': 'Bénin',
+              'commune_id': '2',
+              'commune': 'Cotonou',
+              'quartier_id': '7',
+              'quartier': 'Fidjrossè',
+            },
+          },
+        }),
+        200,
+        headers: jsonHeaders,
+      );
+    }
 
     if (path.endsWith('/addresses')) {
       if (request.method == 'POST') {
@@ -87,6 +113,14 @@ class _CheckoutBackend {
               'city': 'Cotonou',
               'latitude': 6.37,
               'longitude': 2.42,
+            },
+            {
+              'id': 'a2',
+              'label': 'Bureau',
+              'full_address': 'Fidjrossè, Cotonou',
+              'city': 'Cotonou',
+              'latitude': 6.38,
+              'longitude': 2.43,
             },
           ],
         }),
@@ -121,14 +155,27 @@ class _CheckoutBackend {
     }
 
     if (path.endsWith('/orders/summary')) {
+      summaryBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
       return http.Response(
         jsonEncode({
           'data': {
             'subtotal': 5000,
             'delivery_fee': 1000,
+            'approach_fee': 200,
             'service_fee': 300,
             'total': 6300,
             'items': const [],
+            'delivery_distance_km': 4.2,
+            'delivery_distance_method': 'estimated',
+            'precision_low': true,
+            'pickup_place': {
+              'quartier_nom': 'Fidjrossè',
+              'commune_nom': 'Cotonou',
+            },
+            'delivery_place': {
+              'quartier_nom': 'Akpakpa',
+              'commune_nom': 'Cotonou',
+            },
           },
         }),
         200,
@@ -357,7 +404,7 @@ void main() {
       tester
           .widget<MapPicker>(find.byType(MapPicker))
           .onChanged(const LatLng(6.37, 2.42));
-      await tester.pump();
+      await tester.pumpAndSettle();
 
       await tester.enterText(find.byType(TextFormField).at(0), 'Maison');
       await tester.enterText(
@@ -371,6 +418,18 @@ void main() {
 
       expect(backend.addressBodies, hasLength(1));
       expect(backend.addressBodies.single['full_address'], 'Rue 12, Fidjrossè');
+      expect(
+        backend.addressBodies.single['coordinate_source'],
+        'map',
+        reason: 'la source du repère posé sur la carte est transmise',
+      );
+      expect(
+        backend.addressBodies.single['place'],
+        isA<Map<String, dynamic>>()
+            .having((p) => p['quartier_id'], 'quartier_id', '7')
+            .having((p) => p['commune_id'], 'commune_id', '2'),
+        reason: 'le lieu officiel du reverse accompagne la coordonnée',
+      );
       expect(find.text('Nouvelle adresse'), findsNothing);
       await tester.scrollUntilVisible(
         find.text('Maison'),
@@ -381,6 +440,87 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('checkout : le récapitulatif affiche le trajet serveur et le tarif estimé', (
+    tester,
+  ) async {
+    final backend = _CheckoutBackend();
+    await _pumpCheckout(tester, backend);
+
+    expect(backend.summaryBodies, isNotEmpty);
+
+    // La page utilise une ListView : les widgets hors écran ne sont pas
+    // construits, on défile jusqu'à chaque bloc avant de le vérifier.
+    final recap = find.text('Récapitulatif');
+    await tester.scrollUntilVisible(
+      recap,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(recap, findsOneWidget);
+
+    final route = find.textContaining(
+      'Boutique : Fidjrossè, Cotonou → Livraison : Akpakpa, Cotonou',
+    );
+    await tester.scrollUntilVisible(
+      route,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(
+      route,
+      findsOneWidget,
+      reason: 'les lieux viennent de /orders/summary',
+    );
+
+    final distance = find.textContaining(
+      'Distance : 4.20 km · Méthode : estimée',
+    );
+    await tester.scrollUntilVisible(
+      distance,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(distance, findsOneWidget);
+
+    final estimated = find.textContaining('tarif estimé');
+    await tester.scrollUntilVisible(
+      estimated,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(estimated, findsOneWidget);
+
+    final positionner = find.text('Positionner');
+    await tester.scrollUntilVisible(
+      positionner,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(positionner, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('checkout : changer d\'adresse relance /orders/summary', (
+    tester,
+  ) async {
+    final backend = _CheckoutBackend();
+    await _pumpCheckout(tester, backend);
+
+    final before = backend.summaryBodies.length;
+    final bureau = find.text('Bureau');
+    await tester.scrollUntilVisible(
+      bureau,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(bureau);
+    await tester.pumpAndSettle();
+
+    expect(backend.summaryBodies.length, greaterThan(before));
+    expect(backend.summaryBodies.last['address_id'], 'a2');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'commandes : une commande cash en attente s\'affiche « à la livraison »',

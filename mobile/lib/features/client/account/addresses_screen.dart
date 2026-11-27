@@ -8,6 +8,7 @@ import '../../../core/services/location_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/models/address.dart';
 import '../../../shared/models/geo_reference.dart';
+import '../../../shared/models/place_selection.dart';
 import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/app_text_field.dart';
 import '../../../shared/widgets/beninfood_header.dart';
@@ -16,6 +17,35 @@ import '../../../shared/widgets/feedback_widgets.dart';
 import '../../../shared/widgets/map_picker.dart';
 import '../../../shared/widgets/state_widgets.dart';
 import '../../../core/i18n/app_localizations.dart';
+
+/// Métadonnées optionnelles du sélecteur (source de coordonnées et précision).
+///
+/// Le sélecteur expose désormais ces champs directement ; la référence `geo`
+/// sert de repli lorsqu'une sélection plus ancienne ne les porte pas encore.
+Map<String, dynamic> _selectionMetadata(CityAreaSelection selection) {
+  final rawSource = selection.coordinateSource?.trim();
+  final source = (rawSource != null && rawSource.isNotEmpty)
+      ? rawSource
+      : selection.geo?.source?.trim();
+  final precision = selection.precisionM ?? selection.geo?.accuracyM;
+
+  return <String, dynamic>{
+    if (source case final String value when value.isNotEmpty)
+      'coordinate_source': value,
+    'precision_m': ?precision,
+  };
+}
+
+/// Lieu officiel correspondant à un point, pour éviter d'envoyer des IDs
+/// hérités d'un choix précédent avec des coordonnées déplacées.
+PlaceSelection _officialPlace(GeoPlace place, String complement) {
+  return PlaceSelection.fromPlace(
+    place,
+    paysCode: place.components['country_id'],
+    paysNom: place.components['country'],
+    adresseComplement: complement,
+  );
+}
 
 /// Ouvre le formulaire de création d'adresse (ville, quartier et point exact).
 ///
@@ -275,6 +305,9 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
   double? _latitude;
   double? _longitude;
   GeoReferenceSelection? _geo;
+  PlaceSelection? _place;
+  String? _coordinateSource;
+  double? _precisionM;
 
   @override
   void initState() {
@@ -283,6 +316,8 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
     _latitude = widget.address.latitude;
     _longitude = widget.address.longitude;
     _geo = widget.address.geo;
+    _coordinateSource = _geo?.source;
+    _precisionM = _geo?.accuracyM;
   }
 
   Future<void> _locate() async {
@@ -293,31 +328,62 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
     }
     final geo = result.geo;
     setState(() => _locating = false);
-    if (geo != null) {
-      await _applyCoordinates(geo.latitude, geo.longitude);
-    }
     if (geo == null) {
       showToast(
         context,
         'Position introuvable. Touchez la carte pour placer le repère.',
         isError: true,
       );
+      return;
     }
+    await _applyCoordinates(
+      geo.latitude,
+      geo.longitude,
+      source: geo.source,
+      precisionM: geo.accuracyM,
+    );
   }
 
-  Future<void> _applyCoordinates(double latitude, double longitude) async {
+  Future<void> _applyCoordinates(
+    double latitude,
+    double longitude, {
+    String source = 'map',
+    double? precisionM,
+  }) async {
     setState(() {
       _latitude = latitude;
       _longitude = longitude;
+      _coordinateSource = source;
+      _precisionM = precisionM;
+      // Le repère a bougé : les identifiants d'avant ne décrivent plus ce point.
+      _geo = null;
+      _place = null;
     });
     try {
       final place = await _locations.reverse(latitude, longitude);
-      if (!mounted || place == null) {
+      if (!mounted) {
         return;
       }
-      setState(() => _geo = place.toSelection(null, source: 'gps'));
+      if (place == null) {
+        showToast(
+          context,
+          'Lieu officiel non confirmé pour cette position : seule la coordonnée sera enregistrée.',
+          isError: true,
+        );
+        return;
+      }
+      setState(() {
+        _geo = place.toSelection(null, source: source);
+        _place = _officialPlace(place, widget.address.fullAddress ?? '');
+      });
     } catch (_) {
-      // Sans rattachement officiel, on conserve la référence existante.
+      if (mounted) {
+        showToast(
+          context,
+          'Lieu officiel indisponible pour cette position : seule la coordonnée sera enregistrée.',
+          isError: true,
+        );
+      }
     }
   }
 
@@ -343,6 +409,9 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
         latitude: _latitude,
         longitude: _longitude,
         geo: _geo,
+        place: _place,
+        coordinateSource: _coordinateSource,
+        precisionM: _precisionM,
       );
       if (mounted) {
         Navigator.of(context).pop(updated);
@@ -430,6 +499,9 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
   double? _latitude;
   double? _longitude;
   GeoReferenceSelection? _geo;
+  PlaceSelection? _place;
+  String? _coordinateSource;
+  double? _precisionM;
 
   @override
   void initState() {
@@ -448,6 +520,62 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
     super.dispose();
   }
 
+  /// Rattache le point déplacé (GPS ou carte) au référentiel officiel.
+  ///
+  /// Tant que le géocodage inversé n'a pas répondu, aucun lieu officiel n'est
+  /// conservé : on n'envoie jamais des IDs hérités d'un autre emplacement.
+  Future<void> _attachOfficialPoint(
+    double latitude,
+    double longitude, {
+    required String source,
+    double? precisionM,
+  }) async {
+    setState(() {
+      _latitude = latitude;
+      _longitude = longitude;
+      _coordinateSource = source;
+      _precisionM = precisionM;
+      // Le repère a bougé : aucun ID d'un lieu précédent ne doit survivre.
+      _geo = null;
+      _place = null;
+    });
+    try {
+      final place = await _locations.reverse(latitude, longitude);
+      if (!mounted) {
+        return;
+      }
+      if (place == null) {
+        showToast(
+          context,
+          'Position modifiée : lieu officiel non confirmé. Seules les coordonnées seront enregistrées.',
+          isError: true,
+        );
+        return;
+      }
+      final structured = _officialPlace(place, _address.text.trim());
+      setState(() {
+        _geo = place.toSelection(null, source: source);
+        _place = structured;
+        final label = structured.displayLabel;
+        if (label.isNotEmpty) {
+          _city.text = label;
+        }
+        final quartier = structured.quartierNom;
+        if (quartier != null && quartier.isNotEmpty) {
+          _area.text = quartier;
+        }
+      });
+    } catch (_) {
+      if (mounted) {
+        showToast(
+          context,
+          'Position modifiée : lieu officiel indisponible. Seules les coordonnées seront enregistrées.',
+          isError: true,
+        );
+      }
+    }
+  }
+
   Future<void> _useMyPosition() async {
     setState(() => _locating = true);
     final result = await LocationService.locate();
@@ -455,23 +583,7 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
       return;
     }
     final geo = result.geo;
-    setState(() {
-      _locating = false;
-      if (geo != null) {
-        _latitude = geo.latitude;
-        _longitude = geo.longitude;
-        if (geo.city != null && _city.text.trim().isEmpty) {
-          _city.text = geo.city!;
-        }
-        if (geo.area != null) {
-          if (_address.text.trim().isEmpty) {
-            _address.text = geo.area!;
-          } else if (_area.text.trim().isEmpty) {
-            _area.text = geo.area!;
-          }
-        }
-      }
-    });
+    setState(() => _locating = false);
     if (geo == null) {
       showToast(
         context,
@@ -481,26 +593,24 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
       return;
     }
 
-    try {
-      final place = await _locations.reverse(geo.latitude, geo.longitude);
-      if (!mounted || place == null) {
-        return;
+    setState(() {
+      if (geo.city != null && _city.text.trim().isEmpty) {
+        _city.text = geo.city!;
       }
-      setState(() => _geo = place.toSelection(null, source: 'gps'));
-      final path = place.path;
-      if (place.isLocality && path.length > 1) {
-        setState(() {
-          if (_city.text.trim().isEmpty) {
-            _city.text = path[path.length - 2];
-          }
-          if (_area.text.trim().isEmpty) {
-            _area.text = place.name;
-          }
-        });
+      if (geo.area != null) {
+        if (_address.text.trim().isEmpty) {
+          _address.text = geo.area!;
+        } else if (_area.text.trim().isEmpty) {
+          _area.text = geo.area!;
+        }
       }
-    } catch (_) {
-      // Les coordonnées brutes restent valides sans référentiel officiel.
-    }
+    });
+    await _attachOfficialPoint(
+      geo.latitude,
+      geo.longitude,
+      source: geo.source,
+      precisionM: geo.accuracyM,
+    );
   }
 
   static String _locationFailureMessage(
@@ -537,6 +647,9 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
         latitude: _latitude,
         longitude: _longitude,
         geo: _geo,
+        place: _place,
+        coordinateSource: _coordinateSource,
+        precisionM: _precisionM,
       );
       if (mounted) {
         Navigator.of(context).pop(address);
@@ -586,12 +699,11 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
                         : null,
                     onLocate: _useMyPosition,
                     locating: _locating,
-                    onChanged: (point) {
-                      setState(() {
-                        _latitude = point.latitude;
-                        _longitude = point.longitude;
-                      });
-                    },
+                    onChanged: (point) => _attachOfficialPoint(
+                      point.latitude,
+                      point.longitude,
+                      source: 'map',
+                    ),
                   ),
                   if (_latitude != null) ...[
                     const SizedBox(height: 8),
@@ -634,14 +746,28 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
                     marketplace: widget.marketplace,
                     cityController: _city,
                     areaController: _area,
+                    addressController: _address,
                     includeGps: true,
-                    onChanged: (selection) => setState(() {
-                      _geo = selection.geo;
-                      if (selection.hasCoordinates) {
-                        _latitude = selection.latitude;
-                        _longitude = selection.longitude;
-                      }
-                    }),
+                    onPlaceChanged: (place) =>
+                        setState(() => _place = place),
+                    onChanged: (selection) {
+                      final metadata = _selectionMetadata(selection);
+                      setState(() {
+                        _geo = selection.geo;
+                        if (selection.hasCoordinates) {
+                          _latitude = selection.latitude;
+                          _longitude = selection.longitude;
+                        } else {
+                          // Un choix administratif sans point ne doit pas
+                          // conserver les coordonnées d'un repère précédent.
+                          _latitude = null;
+                          _longitude = null;
+                        }
+                        _coordinateSource =
+                            metadata['coordinate_source'] as String?;
+                        _precisionM = metadata['precision_m'] as double?;
+                      });
+                    },
                   ),
                   const SizedBox(height: 12),
                   AppTextField(

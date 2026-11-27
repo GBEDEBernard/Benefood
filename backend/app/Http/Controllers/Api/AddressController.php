@@ -86,7 +86,7 @@ class AddressController extends Controller
             'latitude' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['sometimes', 'nullable', 'numeric', 'between:-180,180'],
             'is_default' => ['sometimes', 'boolean'],
-        ], GeoFields::rules()));
+        ], GeoFields::rules(), GeoFields::placeRules()));
 
         $legacy = array_intersect_key($validated, array_flip([
             'label', 'zone_id', 'full_address', 'landmark', 'contact_phone',
@@ -96,6 +96,28 @@ class AddressController extends Controller
         $geo = GeoFields::resolve($validated, ['current' => $address]);
         unset($geo['location_recorded_at']);
 
-        return array_merge($legacy, $geo);
+        $place = isset($validated['place']) ? GeoFields::normalizePlace($validated['place']) : null;
+        unset($validated['place']);
+
+        $coordinateInput = array_merge($validated, $geo, $place === null
+            ? []
+            : ['place' => $place, 'country_code' => $place['pays']]);
+        $point = ($coordinateInput['latitude'] ?? null) !== null || $place !== null
+            ? GeoFields::resolveCoordinates($coordinateInput, $address)
+            : null;
+
+        return array_merge(
+            $legacy,
+            $geo,
+            $point === null ? [] : [
+                'latitude' => $point['latitude'],
+                'longitude' => $point['longitude'],
+            ],
+            $point === null ? [] : array_intersect_key(
+                GeoFields::coordinateMeta($point),
+                array_flip(['coordinate_source', 'precision_m', 'needs_review']),
+            ),
+            $place === null ? [] : GeoFields::placeColumns($place),
+        );
     }
 }

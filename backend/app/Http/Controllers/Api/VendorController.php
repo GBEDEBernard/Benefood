@@ -267,6 +267,8 @@ class VendorController extends Controller
         $clearableGeoFields = [
             'country_id', 'division_id', 'locality_id', 'pickup_division_id',
             'pickup_locality_id', 'gps_accuracy_m', 'pickup_gps_accuracy_m', 'location_source',
+            'coordinate_source', 'precision_m',
+            'pickup_coordinate_source', 'pickup_precision_m', 'pickup_needs_review',
             'place_department_id', 'place_commune_id', 'place_arrondissement_id', 'place_quartier_id',
         ];
         $vendor->update(array_filter(
@@ -570,6 +572,16 @@ class VendorController extends Controller
             ->with(['country', 'division', 'locality', 'pickupDivision', 'pickupLocality'])
             ->get();
 
+        foreach ([
+            'commune_id' => 'place_commune_id',
+            'arrondissement_id' => 'place_arrondissement_id',
+            'quartier_id' => 'place_quartier_id',
+        ] as $parameter => $column) {
+            if ($request->filled($parameter)) {
+                $vendors = $vendors->where($column, (int) $request->query($parameter));
+            }
+        }
+
         $items = $vendors->map(function (Vendor $vendor) use ($latitude, $longitude) {
             $distance = ($latitude !== null && $longitude !== null)
                 ? Geo::haversineKm($latitude, $longitude, (float) $vendor->latitude, (float) $vendor->longitude)
@@ -715,6 +727,16 @@ class VendorController extends Controller
 
         if ($request->filled('area')) {
             $query->where('vendors.area', $request->query('area'));
+        }
+
+        foreach ([
+            'commune_id' => 'place_commune_id',
+            'arrondissement_id' => 'place_arrondissement_id',
+            'quartier_id' => 'place_quartier_id',
+        ] as $parameter => $column) {
+            if ($request->filled($parameter)) {
+                $query->where('vendors.'.$column, (int) $request->query($parameter));
+            }
         }
 
         if ($request->filled('type')) {
@@ -890,7 +912,46 @@ class VendorController extends Controller
         $pickup = GeoFields::resolve($data, ['prefix' => 'pickup_', 'current' => $current]);
         unset($geo['location_recorded_at'], $pickup['location_recorded_at']);
 
-        return array_merge($data, $geo, $pickup);
+        $result = array_merge($data, $geo, $pickup);
+        $mainInput = [
+            'latitude' => $result['latitude'] ?? $current?->getAttribute('latitude'),
+            'longitude' => $result['longitude'] ?? $current?->getAttribute('longitude'),
+            'coordinate_source' => $result['coordinate_source']
+                ?? $current?->getAttribute('coordinate_source')
+                ?? $current?->getAttribute('location_source')
+                ?? 'map',
+            'gps_accuracy_m' => $result['gps_accuracy_m'] ?? $current?->getAttribute('gps_accuracy_m'),
+        ];
+        $pickupInput = [
+            'latitude' => $result['pickup_latitude'] ?? $current?->getAttribute('pickup_latitude'),
+            'longitude' => $result['pickup_longitude'] ?? $current?->getAttribute('pickup_longitude'),
+            'coordinate_source' => $result['pickup_coordinate_source'] ?? 'map',
+            'gps_accuracy_m' => $result['pickup_gps_accuracy_m'] ?? $current?->getAttribute('pickup_gps_accuracy_m'),
+        ];
+
+        $mainHasPlace = $current !== null
+            && ($current->getAttribute('place_quartier_id') !== null
+                || $current->getAttribute('place_arrondissement_id') !== null
+                || $current->getAttribute('place_commune_id') !== null);
+
+        if ($mainInput['latitude'] !== null || $mainHasPlace) {
+            $meta = GeoFields::coordinateMeta(GeoFields::resolveCoordinates($mainInput, $current));
+            $result = array_merge($result, [
+                'coordinate_source' => $meta['coordinate_source'],
+                'precision_m' => $meta['precision_m'],
+            ]);
+        }
+
+        if ($pickupInput['latitude'] !== null) {
+            $meta = GeoFields::coordinateMeta(GeoFields::resolveCoordinates($pickupInput, $current));
+            $result = array_merge($result, [
+                'pickup_coordinate_source' => $meta['coordinate_source'],
+                'pickup_precision_m' => $meta['precision_m'],
+                'pickup_needs_review' => $meta['needs_review'],
+            ]);
+        }
+
+        return $result;
     }
 
     /**

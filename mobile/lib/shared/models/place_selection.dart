@@ -106,6 +106,18 @@ class PlaceSelection {
   }) {
     final country = paysCode ?? place.components['country_id'];
     final isLocality = place.isLocality;
+
+    // Un géocodage inversé peut renvoyer une subdivision (`kind != locality`)
+    // tout en portant l'identifiant de la localité dans `components` : on le
+    // récupère au lieu de perdre le quartier officiel.
+    final localityId = isLocality ? place.id : place.componentId('locality');
+    final localityName = isLocality
+        ? place.name
+        : _firstNonEmpty([
+            place.components['locality'],
+            place.components['locality_name'],
+          ]);
+
     return PlaceSelection(
       pays: (country ?? 'BJ').toUpperCase(),
       paysNom: paysNom ?? place.components['country'],
@@ -115,8 +127,8 @@ class PlaceSelection {
       communeNom: place.components['commune'],
       arrondissementId: place.componentId('arrondissement'),
       arrondissementNom: place.components['arrondissement'],
-      quartierId: isLocality ? place.id : null,
-      quartierNom: isLocality ? place.name : null,
+      quartierId: localityId,
+      quartierNom: localityName,
       adresseComplement: adresseComplement,
     );
   }
@@ -161,6 +173,16 @@ class PlaceSelection {
     'quartier_nom': quartierNom,
     'adresse_complement': adresseComplement,
   };
+}
+
+String? _firstNonEmpty(List<String?> values) {
+  for (final value in values) {
+    final trimmed = value?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) {
+      return trimmed;
+    }
+  }
+  return null;
 }
 
 String? _id(dynamic value) {

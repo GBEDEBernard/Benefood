@@ -32,6 +32,9 @@ class Vendor extends Model
             'pickup_longitude' => 'float',
             'gps_accuracy_m' => 'float',
             'pickup_gps_accuracy_m' => 'float',
+            'precision_m' => 'integer',
+            'pickup_precision_m' => 'integer',
+            'pickup_needs_review' => 'boolean',
         ];
     }
 

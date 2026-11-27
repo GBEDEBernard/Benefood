@@ -45,14 +45,20 @@ class ParcelService
      */
     public function quote(array $pickup, array $dropoff): array
     {
-        $distance = $this->delivery->distanceKm(
+        $distance = $this->delivery->billableDistanceKm(
             $pickup['latitude'] ?? null,
             $pickup['longitude'] ?? null,
             $dropoff['latitude'] ?? null,
             $dropoff['longitude'] ?? null,
         );
 
-        return $this->pricing->quote($distance);
+        $quote = $this->pricing->quote($distance['distance_km'] ?? null);
+        $quote['distance_method'] = $distance['method'] ?? null;
+        $quote['distance_provider'] = $distance['provider'] ?? null;
+        $quote['pricing_snapshot']['distance_method'] = $distance['method'] ?? null;
+        $quote['pricing_snapshot']['distance_provider'] = $distance['provider'] ?? null;
+
+        return $quote;
     }
 
     /**

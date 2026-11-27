@@ -34,5 +34,8 @@
         <env name="FEDAPAY_ENABLED" value="false"/>
         <env name="FEDAPAY_SECRET_KEY" value=""/>
         <env name="FEDAPAY_WEBHOOK_SECRET" value=""/>
+        <!-- Les tests de tarification restent déterministes : le routage est
+             activé explicitement dans les tests qui le couvrent. -->
+        <env name="BENINFOOD_DELIVERY_ROAD_DISTANCE" value="false"/>
     </php>
 </phpunit>

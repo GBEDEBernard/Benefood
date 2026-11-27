@@ -19,10 +19,12 @@ use App\Models\DriverAssignmentRequest;
 use App\Models\DriverProfile;
 use App\Models\Order;
 use App\Models\Vendor;
+use App\Support\GeoFields;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Commandes (M5 — J82 à J85).
@@ -133,6 +135,10 @@ class OrderService
                 'name' => $selectedDriver->user?->name,
             ],
             'delivery_distance_km' => $delivery['distance_km'] !== null ? round($delivery['distance_km'], 2) : null,
+            'delivery_distance_method' => $delivery['distance_method'] ?? null,
+            'precision_low' => (bool) ($delivery['precision_low'] ?? false),
+            'pickup_place' => GeoFields::placePayload($cart->vendor),
+            'delivery_place' => $delivery['place'] ?? null,
             'delivery_zone' => [
                 'id' => $delivery['zone_id'],
                 'name' => $delivery['rate_snapshot']['zone_name'] ?? null,
@@ -516,6 +522,14 @@ class OrderService
                 'dropoff_longitude' => $address['longitude'] ?? null,
                 'dropoff_landmark' => $address['landmark'] ?? null,
                 'dropoff_phone' => $address['contact_phone'] ?? $order->user?->phone,
+                'pickup_coordinate_source' => $order->vendor?->coordinate_source
+                    ?? $order->vendor?->location_source
+                    ?? 'map',
+                'pickup_precision_m' => $order->vendor?->precision_m,
+                'coordinate_source' => $address['coordinate_source'] ?? $address['location_source'] ?? 'manual',
+                'precision_m' => $address['precision_m'] ?? null,
+                'needs_review' => (bool) ($address['needs_review'] ?? false),
+                ...GeoFields::placeColumns(is_array($address['place'] ?? null) ? $address['place'] : []),
                 'assigned_at' => now(),
             ]);
 
@@ -1079,7 +1093,9 @@ class OrderService
     {
         $addressData = $this->extractAddressData($options);
 
-        if ($addressData['latitude'] === null || $addressData['longitude'] === null) {
+        try {
+            $point = GeoFields::resolveCoordinates($addressData);
+        } catch (ValidationException $exception) {
             throw new DomainException(
                 'order.delivery_location_required',
                 'Positionnez votre adresse de livraison sur la carte avant de commander.',
@@ -1087,14 +1103,27 @@ class OrderService
             );
         }
 
+        $addressData['latitude'] = $point['latitude'];
+        $addressData['longitude'] = $point['longitude'];
+        $meta = GeoFields::coordinateMeta($point);
+
         try {
             $quote = $this->delivery->quoteForVendor($cart->vendor, $addressData);
+            $snapshot = $this->delivery->snapshotForOrder($quote);
+            $snapshot = array_merge($snapshot, $meta, [
+                'resolved_from' => $point['resolved_from'],
+                'place' => $addressData['place'] ?? null,
+                'vendor_place' => GeoFields::placePayload($cart->vendor),
+            ]);
 
             return [
                 'fee' => $quote['delivery_fee'],
                 'zone_id' => $quote['zone']->id,
                 'distance_km' => $quote['distance_km'],
-                'rate_snapshot' => $this->delivery->snapshotForOrder($quote),
+                'distance_method' => $quote['distance_method'] ?? null,
+                'precision_low' => $meta['precision_low'],
+                'place' => $addressData['place'] ?? null,
+                'rate_snapshot' => $snapshot,
             ];
         } catch (DomainException $e) {
             throw new DomainException('order.'.$e->errorCode, $e->getMessage(), $e->status);
@@ -1119,6 +1148,11 @@ class OrderService
             'address_text' => $data['address_text'] ?? null,
             'latitude' => $data['latitude'] ?? null,
             'longitude' => $data['longitude'] ?? null,
+            'country_code' => $data['country_code'] ?? null,
+            'coordinate_source' => $data['coordinate_source'] ?? $data['location_source'] ?? null,
+            'gps_accuracy_m' => $data['gps_accuracy_m'] ?? null,
+            'precision_m' => $data['precision_m'] ?? null,
+            'place' => $data['place'] ?? null,
         ];
     }
 
@@ -1135,6 +1169,13 @@ class OrderService
      */
     private function snapshotAddress(Address $address, ?string $notes): array
     {
+        $hierarchy = $address->toHierarchy();
+        $place = $hierarchy['place'] ?? [];
+        $meta = GeoFields::coordinateMeta([
+            'source' => $hierarchy['coordinate_source'] ?? 'manual',
+            'precision_m' => $hierarchy['precision_m'] ?? 0,
+        ]);
+
         return [
             'label' => $address->label,
             'full_address' => $address->full_address,
@@ -1146,6 +1187,9 @@ class OrderService
             'longitude' => $address->longitude,
             'zone_id' => $address->zone_id,
             'notes' => $notes,
+            'place' => $place,
+            ...GeoFields::placeColumns($place),
+            ...$meta,
         ];
     }
 

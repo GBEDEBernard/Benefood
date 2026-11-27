@@ -9,6 +9,13 @@ namespace App\Support;
 final class Geo
 {
     /**
+     * Rayon terrestre unique utilisé par tous les calculs de distance.
+     * Les services qui avaient leur propre copie (6371.0) référencent cette
+     * constante afin que tarification, matching et itinéraires concordent.
+     */
+    public const EARTH_RADIUS_KM = 6371.0088;
+
+    /**
      * Construit la distance en kilomètres entre un point de référence et les
      * colonnes `latitude`/`longitude` passées, sous forme de SQL paramétré.
      *
@@ -20,7 +27,7 @@ final class Geo
      */
     public static function distanceKm(string $latColumn, string $lngColumn, float $latitude, float $longitude): array
     {
-        $sql = '6371 * acos(least(1, greatest(-1, '
+        $sql = self::EARTH_RADIUS_KM.' * acos(least(1, greatest(-1, '
             .'cos(radians(?)) * cos(radians('.$latColumn.')) * cos(radians('.$lngColumn.') - radians(?))'
             .' + sin(radians(?)) * sin(radians('.$latColumn.'))'
             .')))';
@@ -41,7 +48,7 @@ final class Geo
             return null;
         }
 
-        $earthRadius = 6371.0;
+        $earthRadius = self::EARTH_RADIUS_KM;
         $dLat = deg2rad((float) $lat2 - (float) $lat1);
         $dLng = deg2rad((float) $lng2 - (float) $lng1);
         $a = sin($dLat / 2) ** 2

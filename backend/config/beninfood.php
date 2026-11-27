@@ -95,6 +95,10 @@ return [
         'discount_km' => (float) env('BENINFOOD_DELIVERY_DISCOUNT_KM', 15),
         'discounted_per_km' => (int) env('BENINFOOD_DELIVERY_DISCOUNTED_PER_KM', 75),
         'default_fee' => (int) env('BENINFOOD_DELIVERY_DEFAULT_FEE', 1000),
+        // Le tarif utilise l'itinéraire routier ; en cas d'échec on retombe sur
+        // Haversine × ce coefficient et on enregistre distance_method.
+        'road_distance_enabled' => (bool) env('BENINFOOD_DELIVERY_ROAD_DISTANCE', true),
+        'fallback_distance_coefficient' => (float) env('BENINFOOD_DELIVERY_FALLBACK_DISTANCE_COEFFICIENT', 1.0),
     ],
 
     /*
@@ -320,6 +324,29 @@ return [
             'min_interval_s' => (int) env('BENINFOOD_TRACKING_MIN_INTERVAL_S', 4),
             'max_accuracy_m' => (int) env('BENINFOOD_TRACKING_MAX_ACCURACY_M', 100),
             'max_speed_mps' => (float) env('BENINFOOD_TRACKING_MAX_SPEED_MPS', 40),
+        ],
+        // Limites du Bénin et précision associée à chaque source de
+        // coordonnées. Les centres administratifs ne sont jamais présentés
+        // comme un pin exact : ils alimentent seulement un tarif estimé.
+        'coordinate_bounds' => [
+            'min_latitude' => (float) env('BENINFOOD_MIN_LATITUDE', 6.20),
+            'max_latitude' => (float) env('BENINFOOD_MAX_LATITUDE', 9.40),
+            'min_longitude' => (float) env('BENINFOOD_MIN_LONGITUDE', 1.60),
+            'max_longitude' => (float) env('BENINFOOD_MAX_LONGITUDE', 3.80),
+        ],
+        'coordinate_precision_m' => [
+            'gps' => (int) env('BENINFOOD_PRECISION_GPS_M', 20),
+            'map' => (int) env('BENINFOOD_PRECISION_MAP_M', 50),
+            'geocoded' => (int) env('BENINFOOD_PRECISION_GEOCODED_M', 100),
+            'quartier' => (int) env('BENINFOOD_PRECISION_QUARTIER_M', 300),
+            'arrondissement' => (int) env('BENINFOOD_PRECISION_ARRONDISSEMENT_M', 1500),
+            'commune' => (int) env('BENINFOOD_PRECISION_COMMUNE_M', 5000),
+        ],
+        'low_precision_sources' => ['quartier', 'arrondissement', 'commune', 'geocoded'],
+        'low_precision_max_m' => (int) env('BENINFOOD_LOW_PRECISION_MAX_M', 300),
+        'place_consistency_km' => [
+            'urban' => (float) env('BENINFOOD_PLACE_CONSISTENCY_URBAN_KM', 2),
+            'rural' => (float) env('BENINFOOD_PLACE_CONSISTENCY_RURAL_KM', 5),
         ],
     ],
 

@@ -187,6 +187,9 @@ class GeoPlace {
     this.source,
     this.sourceUrl,
     this.dataUpdatedAt,
+    this.locationSource,
+    this.accuracyM,
+    this.isMocked,
   });
 
   final String kind;
@@ -204,6 +207,13 @@ class GeoPlace {
   final String? source;
   final String? sourceUrl;
   final String? dataUpdatedAt;
+
+  /// MétadonnéesGPS éventuellement renvoyées par `/geo/reverse` (champ plat
+  /// ou dans `components`). Servent de repli pour détecter une position
+  /// simulée lorsque le plugin ne fournit pas `Position.isMocked`.
+  final String? locationSource;
+  final double? accuracyM;
+  final bool? isMocked;
 
   String get display => label ?? path.join(' › ');
 
@@ -237,6 +247,9 @@ class GeoPlace {
     source: _sOrNull(json['source']),
     sourceUrl: _sOrNull(json['source_url']),
     dataUpdatedAt: _sOrNull(json['data_updated_at']),
+    locationSource: _sOrNull(_componentOrValue(json, 'location_source')),
+    accuracyM: _d(json['accuracy_m'] ?? _componentOrValue(json, 'accuracy_m')),
+    isMocked: _bool(json['is_mocked'] ?? _componentOrValue(json, 'is_mocked')),
   );
 
   /// Référence à transmettre au backend lors d'une création/modification.
@@ -406,6 +419,35 @@ class GeoReferenceSelection {
     if (recordedAt != null)
       'location_recorded_at': recordedAt!.toIso8601String(),
   };
+}
+
+/// Lit une métadonnée soit au niveau supérieur, soit dans `components`.
+dynamic _componentOrValue(Map<String, dynamic> json, String key) {
+  final direct = json[key];
+  if (direct != null) {
+    return direct;
+  }
+  final components = json['components'];
+  if (components is Map) {
+    return components[key];
+  }
+  return null;
+}
+
+bool? _bool(dynamic value) {
+  if (value is bool) {
+    return value;
+  }
+  if (value is String) {
+    final normalized = value.toLowerCase().trim();
+    if (normalized == 'true' || normalized == '1' || normalized == 'mock') {
+      return true;
+    }
+    if (normalized == 'false' || normalized == '0') {
+      return false;
+    }
+  }
+  return null;
 }
 
 String _s(dynamic value) => value is String ? value : '';

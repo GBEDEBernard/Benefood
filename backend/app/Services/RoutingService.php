@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\Geo;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -712,7 +713,7 @@ class RoutingService
      */
     private function haversineKm(array $from, array $to): float
     {
-        $earthRadius = 6371.0088;
+        $earthRadius = Geo::EARTH_RADIUS_KM;
         $dLat = deg2rad($to[0] - $from[0]);
         $dLng = deg2rad($to[1] - $from[1]);
         $a = sin($dLat / 2) ** 2

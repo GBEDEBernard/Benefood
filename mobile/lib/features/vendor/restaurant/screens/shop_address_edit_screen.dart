@@ -17,6 +17,30 @@ import '../restaurant_palette.dart';
 import 'shop_edit_shell.dart';
 import '../../../../core/i18n/app_localizations.dart';
 
+/// Métadonnées du sélecteur, avec repli sur la référence `geo` déjà exposée.
+Map<String, dynamic> _selectionMetadata(CityAreaSelection selection) {
+  final rawSource = selection.coordinateSource?.trim();
+  final source = (rawSource != null && rawSource.isNotEmpty)
+      ? rawSource
+      : selection.geo?.source?.trim();
+  final precision = selection.precisionM ?? selection.geo?.accuracyM;
+
+  return <String, dynamic>{
+    if (source case final String value when value.isNotEmpty)
+      'coordinate_source': value,
+    'precision_m': ?precision,
+  };
+}
+
+PlaceSelection _officialPlace(GeoPlace place, String complement) {
+  return PlaceSelection.fromPlace(
+    place,
+    paysCode: place.components['country_id'],
+    paysNom: place.components['country'],
+    adresseComplement: complement,
+  );
+}
+
 /// Gestion des adresses de la boutique : adresse publique, point de retrait
 /// utilisé par les livreurs et informations complémentaires.
 class ShopAddressEditScreen extends StatefulWidget {
@@ -50,6 +74,11 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
   GeoReferenceSelection? _geo;
   GeoReferenceSelection? _pickupGeo;
   PlaceSelection? _place;
+  PlaceSelection? _pickupPlace;
+  String? _coordinateSource;
+  double? _precisionM;
+  String? _pickupCoordinateSource;
+  double? _pickupPrecisionM;
 
   /// Centres des cartes : fournis par le sélecteur `/geo/*` ou, à défaut,
   /// par les coordonnées déjà enregistrées.
@@ -86,6 +115,10 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
     _pickupLongitude = widget.vendor.pickupLongitude ?? widget.vendor.longitude;
     _geo = widget.vendor.geo;
     _pickupGeo = widget.vendor.pickupGeo;
+    _coordinateSource = _geo?.source;
+    _precisionM = _geo?.accuracyM;
+    _pickupCoordinateSource = _pickupGeo?.source;
+    _pickupPrecisionM = _pickupGeo?.accuracyM;
     // Les coordonnées existantes servent de centre initial mais ne figent
     // pas le repère : un choix `/geo/*` peut encore les remplacer.
     if (_latitude != null && _longitude != null) {
@@ -114,9 +147,27 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
   }
 
   void _onAreaSelected(CityAreaSelection selection) {
+    final metadata = _selectionMetadata(selection);
+    final source = metadata['coordinate_source'] as String?;
+    final precision = metadata['precision_m'] as double?;
     setState(() {
       _geo = selection.geo;
-      _pickupGeo ??= selection.geo;
+      if (source != null) {
+        _coordinateSource = source;
+      }
+      if (precision != null) {
+        _precisionM = precision;
+      }
+      // Le point de retrait reste indépendant dès que le vendeur l'a déplacé.
+      if (!_pickupPinPlaced) {
+        _pickupGeo ??= selection.geo;
+        if (source != null) {
+          _pickupCoordinateSource ??= source;
+        }
+        if (precision != null) {
+          _pickupPrecisionM ??= precision;
+        }
+      }
     });
     // Sans centre fourni par le sélecteur, on conserve les coordonnées
     // déjà enregistrées : aucun repli sur un référentiel seedé.
@@ -133,6 +184,8 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
     double latitude,
     double longitude, {
     required bool pickup,
+    String source = 'map',
+    double? precisionM,
   }) async {
     setState(() {
       if (pickup) {
@@ -140,11 +193,19 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
         _pickupLongitude = longitude;
         _pickupPinPlaced = true;
         _pickupAutoPlaced = false;
+        _pickupGeo = null;
+        _pickupPlace = null;
+        _pickupCoordinateSource = source;
+        _pickupPrecisionM = precisionM;
       } else {
         _latitude = latitude;
         _longitude = longitude;
         _shopPinPlaced = true;
         _shopAutoPlaced = false;
+        _geo = null;
+        _place = null;
+        _coordinateSource = source;
+        _precisionM = precisionM;
       }
     });
     final api = widget.marketplace;
@@ -155,19 +216,39 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
       final place = await LocationRepository(
         api: api,
       ).reverse(latitude, longitude);
-      if (!mounted || place == null) {
+      if (!mounted) {
         return;
       }
+      if (place == null) {
+        showToast(
+          context,
+          'Position modifiée : lieu officiel non confirmé. Seules les coordonnées seront enregistrées.',
+          isError: true,
+        );
+        return;
+      }
+      final reference = place.toSelection(null, source: source);
+      final structured = _officialPlace(
+        place,
+        pickup ? _pickupAddress.text.trim() : _address.text.trim(),
+      );
       setState(() {
-        final reference = place.toSelection(null, source: 'gps');
         if (pickup) {
           _pickupGeo = reference;
+          _pickupPlace = structured;
         } else {
           _geo = reference;
+          _place = structured;
         }
       });
     } catch (_) {
-      // Coordonnées conservées même sans correspondance administrative.
+      if (mounted) {
+        showToast(
+          context,
+          'Position modifiée : lieu officiel indisponible. Seules les coordonnées seront enregistrées.',
+          isError: true,
+        );
+      }
     }
   }
 
@@ -203,9 +284,21 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
       }
     });
     if (geo != null) {
-      await _applyPoint(geo.latitude, geo.longitude, pickup: pickup);
+      await _applyPoint(
+        geo.latitude,
+        geo.longitude,
+        pickup: pickup,
+        source: geo.source,
+        precisionM: geo.accuracyM,
+      );
       if (!pickup && (_pickupLatitude == null || _pickupLongitude == null)) {
-        await _applyPoint(geo.latitude, geo.longitude, pickup: true);
+        await _applyPoint(
+          geo.latitude,
+          geo.longitude,
+          pickup: true,
+          source: geo.source,
+          precisionM: geo.accuracyM,
+        );
       }
     }
     if (!mounted) {
@@ -247,6 +340,12 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
           geo: _geo,
           pickupGeo: _pickupGeo,
           place: _place?.copyWith(adresseComplement: _address.text.trim()),
+          pickupPlace:
+              _pickupPlace?.copyWith(adresseComplement: _pickupAddress.text.trim()),
+          coordinateSource: _coordinateSource,
+          precisionM: _precisionM,
+          pickupCoordinateSource: _pickupCoordinateSource,
+          pickupPrecisionM: _pickupPrecisionM,
         );
       } else {
         showToast(context, 'Aperçu démo — lancez le serveur pour enregistrer.');
@@ -302,7 +401,14 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
                       addressController: _address,
                       initialPlace: _place,
                       onChanged: _onAreaSelected,
-                      onPlaceChanged: (place) => setState(() => _place = place),
+                      onPlaceChanged: (place) => setState(() {
+                        _place = place;
+                        if (!_pickupPinPlaced) {
+                          _pickupPlace = place?.copyWith(
+                            adresseComplement: _pickupAddress.text.trim(),
+                          );
+                        }
+                      }),
                     )
                   else
                     CustomTextField(
