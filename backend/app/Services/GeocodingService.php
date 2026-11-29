@@ -138,15 +138,29 @@ final class GeocodingService
         $source = $locality?->source ?? $division->source;
         $sourceUrl = $locality?->source_url ?? $division->source_url;
         $updatedAt = $locality?->data_updated_at ?? $division->data_updated_at;
+        $distanceM = $locality === null
+            ? null
+            : (int) round(Geo::haversineKm($latitude, $longitude, $locality->latitude, $locality->longitude) * 1000);
+        $precisionLevel = $locality !== null
+            ? 'quartier'
+            : (in_array((string) $division->level, ['arrondissement', 'commune'], true) ? (string) $division->level : 'commune');
 
         return [
             'provider' => 'local',
+            'kind' => $locality !== null ? 'locality' : 'division',
+            'id' => $locality !== null ? $locality->id : $division->id,
+            'name' => $locality?->name ?? $division->name,
             'label' => $label,
+            'level' => $locality !== null ? 'locality' : (string) $division->level,
+            'locality_kind' => $locality?->kind,
+            'path' => $locality !== null
+                ? [...($locality->division?->path() ?? []), $locality->name]
+                : $division->path(),
             'latitude' => (float) $pointLatitude,
             'longitude' => (float) $pointLongitude,
-            'distance_m' => $locality === null
-                ? null
-                : (int) round(Geo::haversineKm($latitude, $longitude, $locality->latitude, $locality->longitude) * 1000),
+            'distance_m' => $distanceM,
+            'precision_level' => $precisionLevel,
+            'precision_m' => (int) config('beninfood.geography.coordinate_precision_m.'.$precisionLevel, 5000),
             'components' => $this->components($division, $locality),
             'division' => $division->id,
             'locality' => $locality?->id,
@@ -170,16 +184,28 @@ final class GeocodingService
             return $local;
         }
 
+        // Le Bénin (et les requêtes sans pays explicite) reste au référentiel
+        // officiel : aucun fournisseur externe ne peut inventer une localité
+        // pour la mer, un lac ou un point hors référentiel.
+        if ($countryCode === null || strtoupper($countryCode) === 'BJ') {
+            return null;
+        }
+
         $provider = $this->provider();
         if ($provider === 'local' || ! $this->hasCredentials($provider)) {
             return null;
         }
 
-        $cacheKey = $this->cacheKey('reverse', $provider, (string) $latitude, (string) $longitude, ['country' => $countryCode]);
         $coordinates = [
             'latitude' => round($latitude, 5),
             'longitude' => round($longitude, 5),
         ];
+        $cacheKey = $this->cacheKey(
+            'reverse',
+            $provider,
+            $coordinates['latitude'].'|'.$coordinates['longitude'],
+            ['country' => strtoupper($countryCode)],
+        );
 
         /** @var array<string, mixed>|null $result */
         $result = Cache::remember(
@@ -290,6 +316,7 @@ final class GeocodingService
         if ($locality !== null) {
             $components['locality'] = $locality->name;
             $components['locality_kind'] = $locality->kind;
+            $components['locality_id'] = $locality->id;
         }
 
         return $components;
@@ -353,8 +380,11 @@ final class GeocodingService
 
         usort($nearest, static fn (array $left, array $right): int => $left['distance'] <=> $right['distance']);
 
-        // Au-delà de 3 km, la localité n'est pas considérée comme le lieu du point.
-        return $nearest[0]['distance'] <= 3 ? $nearest[0]['locality'] : null;
+        // Au-delà du seuil configuré, la localité n'est pas considérée comme
+        // le lieu du point : on garde la subdivision, sans inventer de quartier.
+        $maxKm = max(0.0, (float) config('beninfood.geography.reverse_locality_max_km', 3));
+
+        return $nearest[0]['distance'] <= $maxKm ? $nearest[0]['locality'] : null;
     }
 
     private function provider(): string
@@ -611,6 +641,9 @@ final class GeocodingService
             'label' => (string) ($item['display_name'] ?? $item['formatted_address'] ?? $item['place_name'] ?? ''),
             'latitude' => $latitude,
             'longitude' => $longitude,
+            'distance_m' => null,
+            'precision_level' => 'geocoded',
+            'precision_m' => (int) config('beninfood.geography.coordinate_precision_m.geocoded', 100),
             'components' => match ($provider) {
                 'nominatim' => array_filter([
                     'country' => $address['country'] ?? null,

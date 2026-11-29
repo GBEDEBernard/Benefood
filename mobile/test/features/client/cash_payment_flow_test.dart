@@ -55,6 +55,10 @@ class _CheckoutBackend {
   final List<Map<String, dynamic>> summaryBodies = [];
   int paymentCreateCalls = 0;
 
+  /// Permet de simuler un refus serveur du devis (codes métier Béninfood).
+  String? summaryErrorCode;
+  String? summaryErrorMessage;
+
   MockClient client() => MockClient((request) async {
     final jsonHeaders = {'content-type': 'application/json'};
     final path = request.url.path;
@@ -156,6 +160,22 @@ class _CheckoutBackend {
 
     if (path.endsWith('/orders/summary')) {
       summaryBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+      if (summaryErrorCode != null) {
+        return http.Response(
+          jsonEncode({
+            'errors': [
+              {
+                'code': summaryErrorCode,
+                'message':
+                    summaryErrorMessage ?? 'Erreur de calcul du tarif.',
+                'field': null,
+              },
+            ],
+          }),
+          422,
+          headers: jsonHeaders,
+        );
+      }
       return http.Response(
         jsonEncode({
           'data': {
@@ -521,6 +541,89 @@ void main() {
     expect(backend.summaryBodies.last['address_id'], 'a2');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'checkout : order.delivery.position_required affiche le message exact '
+    'et ouvre la carte pour positionner le destinataire',
+    (tester) async {
+      const message =
+          'Position manquante : placez un repère sur la carte avant de commander.';
+      final backend = _CheckoutBackend()
+        ..summaryErrorCode = 'order.delivery.position_required'
+        ..summaryErrorMessage = message;
+      await _pumpCheckout(tester, backend);
+
+      final errorText = find.text(message);
+      await tester.scrollUntilVisible(
+        errorText,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(errorText, findsOneWidget);
+
+      final pin = find.text('Positionner');
+      await tester.scrollUntilVisible(
+        pin,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(pin, findsOneWidget);
+      await tester.tap(pin);
+      await tester.pumpAndSettle();
+      expect(find.text('Préciser la position'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'checkout : delivery.position_required est reconnu sans le préfixe '
+    'order et propose aussi le repère',
+    (tester) async {
+      const message =
+          'Position manquante : placez un repère sur la carte pour obtenir un tarif.';
+      final backend = _CheckoutBackend()
+        ..summaryErrorCode = 'delivery.position_required'
+        ..summaryErrorMessage = message;
+      await _pumpCheckout(tester, backend);
+
+      final display = find.text(
+        'Position manquante : placez un repère sur la carte avant de commander.',
+      );
+      await tester.scrollUntilVisible(
+        display,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(display, findsOneWidget);
+      expect(find.text('Positionner'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'checkout : delivery.distance_too_far ne double pas le préfixe serveur',
+    (tester) async {
+      final backend = _CheckoutBackend()
+        ..summaryErrorCode = 'delivery.distance_too_far'
+        ..summaryErrorMessage = 'Livraison impossible : la distance dépasse 60 km.';
+      await _pumpCheckout(tester, backend);
+
+      final errorText = find.text(
+        'Livraison impossible : la distance dépasse 60 km.',
+      );
+      await tester.scrollUntilVisible(
+        errorText,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(errorText, findsOneWidget);
+      expect(
+        find.textContaining('Livraison impossible : Livraison impossible'),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'commandes : une commande cash en attente s\'affiche « à la livraison »',

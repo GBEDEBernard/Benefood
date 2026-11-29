@@ -136,7 +136,8 @@ class OrderService
             ],
             'delivery_distance_km' => $delivery['distance_km'] !== null ? round($delivery['distance_km'], 2) : null,
             'delivery_distance_method' => $delivery['distance_method'] ?? null,
-            'precision_low' => (bool) ($delivery['precision_low'] ?? false),
+            'precision_low' => (bool) ($delivery['precision_low'] ?? false)
+                || (bool) ($delivery['needs_pickup_pin'] ?? false),
             'pickup_place' => GeoFields::placePayload($cart->vendor),
             'delivery_place' => $delivery['place'] ?? null,
             'delivery_zone' => [
@@ -144,6 +145,8 @@ class OrderService
                 'name' => $delivery['rate_snapshot']['zone_name'] ?? null,
                 'city' => $delivery['rate_snapshot']['zone_city'] ?? null,
             ],
+            'price_basis' => $delivery['price_basis'] ?? null,
+            'needs_pickup_pin' => (bool) ($delivery['needs_pickup_pin'] ?? false),
             'currency' => config('beninfood.currency', 'XOF'),
             'payment_method' => $paymentMethod->value,
             'commission' => [
@@ -1087,18 +1090,18 @@ class OrderService
 
     /**
      * @param  array{address?: Address, addressData?: array<string, mixed>, driver_profile_id?: string|null}  $options
-     * @return array{fee: int, zone_id: string|null, rate_snapshot: array<string, mixed>}
+     * @return array{fee: int, zone_id: string|null, rate_snapshot: array<string, mixed>, distance_km: ?float, distance_method: ?string, precision_low: bool, place: ?array<string, mixed>, price_basis: string, needs_pickup_pin: bool}
      */
     private function deliveryQuote(Cart $cart, array $options): array
     {
-        $addressData = $this->extractAddressData($options);
+        $addressData = GeoFields::forPricing($this->extractAddressData($options));
 
         try {
             $point = GeoFields::resolveCoordinates($addressData);
         } catch (ValidationException $exception) {
             throw new DomainException(
-                'order.delivery_location_required',
-                'Positionnez votre adresse de livraison sur la carte avant de commander.',
+                'order.delivery.position_required',
+                'Position manquante : placez un repère sur la carte avant de commander.',
                 422,
             );
         }
@@ -1118,11 +1121,13 @@ class OrderService
 
             return [
                 'fee' => $quote['delivery_fee'],
-                'zone_id' => $quote['zone']->id,
+                'zone_id' => $quote['zone']?->id,
                 'distance_km' => $quote['distance_km'],
                 'distance_method' => $quote['distance_method'] ?? null,
                 'precision_low' => $meta['precision_low'],
                 'place' => $addressData['place'] ?? null,
+                'price_basis' => $quote['price_basis'],
+                'needs_pickup_pin' => $quote['needs_pickup_pin'],
                 'rate_snapshot' => $snapshot,
             ];
         } catch (DomainException $e) {
@@ -1152,6 +1157,7 @@ class OrderService
             'coordinate_source' => $data['coordinate_source'] ?? $data['location_source'] ?? null,
             'gps_accuracy_m' => $data['gps_accuracy_m'] ?? null,
             'precision_m' => $data['precision_m'] ?? null,
+            'needs_review' => (bool) ($data['needs_review'] ?? false),
             'place' => $data['place'] ?? null,
         ];
     }

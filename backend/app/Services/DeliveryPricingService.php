@@ -9,8 +9,10 @@ use App\Models\DistancePricingRule;
 use App\Models\DriverProfile;
 use App\Models\Vendor;
 use App\Support\Geo;
+use App\Support\GeoFields;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 /**
@@ -105,48 +107,130 @@ class DeliveryPricingService
     }
 
     /**
-     * Calcule les frais de livraison pour une zone donnée.
+     * Calcule les frais de livraison entre le point de collecte du commerce et
+     * la position du client (qui peut être une adresse de livraison différente
+     * de la sienne).
      *
-     * Le prix dépend de la distance boutique → client dès que les coordonnées
-     * des deux parties sont connues ; sinon on retombe sur le tarif de zone.
+     * La distance prime dès que les deux points sont connus, même si aucune
+     * zone ne correspond. Une zone ne sert que de repli tarifaire lorsque la
+     * distance n'est pas calculable ; les zones livreur ne bloquent jamais le
+     * checkout.
      *
-     * @return array{zone: DeliveryZone, rate: ?DeliveryRate, delivery_fee: int, distance_km: ?float}
+     * @param  array<string, mixed>  $address
+     * @return array{zone: ?DeliveryZone, rate: ?DeliveryRate, delivery_fee: int, distance_km: ?float, distance_method: ?string, distance_provider: ?string, distance_pricing_rule: ?array<string, mixed>, needs_pickup_pin: bool, price_basis: string}
      */
     public function quoteForVendor(Vendor $vendor, array $address): array
     {
+        $address = GeoFields::forPricing($address);
+        $clientPoint = $this->clientPoint($address);
+        $vendorPoint = $this->vendorPoint($vendor);
         $zone = $this->resolveZone($address);
+        $rate = $zone !== null ? $this->rateForZone($zone, $vendor->id) : null;
 
-        if ($zone === null) {
-            throw new DomainException('delivery.zone_not_found', 'Aucune zone de livraison ne correspond à cette adresse.', 422);
+        $distance = null;
+        if ($clientPoint !== null && $vendorPoint !== null) {
+            $distance = $this->billableDistanceKm(
+                $vendorPoint['latitude'],
+                $vendorPoint['longitude'],
+                $clientPoint['latitude'],
+                $clientPoint['longitude'],
+            );
         }
-
-        $rate = $this->rateForZone($zone, $vendor->id);
-
-        $distance = $this->billableDistanceKm(
-            $vendor->latitude,
-            $vendor->longitude,
-            $address['latitude'] ?? null,
-            $address['longitude'] ?? null,
-        );
         $distanceKm = $distance['distance_km'] ?? null;
+        $maxKm = max(0.0, (float) config('beninfood.delivery_pricing.max_delivery_km', 60));
+
+        if ($distanceKm !== null && $distanceKm > $maxKm) {
+            throw new DomainException(
+                'delivery.distance_too_far',
+                'Livraison impossible : la distance dépasse '.sprintf('%g', $maxKm).' km.',
+                422,
+            );
+        }
 
         $minimumFee = app(PlatformPricingSettings::class)->get('order_minimum_fee');
         $fallbackFee = app(PlatformPricingSettings::class)->get('order_default_fee');
         $distanceRule = $distanceKm !== null ? $this->distanceRuleQuote($distanceKm) : null;
 
-        $deliveryFee = $distanceKm !== null
-            ? ($distanceRule['fee'] ?? $this->feeForDistance($distanceKm))
-            : max($minimumFee, $rate !== null ? (int) $rate->price : $fallbackFee);
+        if ($distanceKm !== null) {
+            $deliveryFee = $distanceRule['fee'] ?? $this->feeForDistance($distanceKm);
+            $priceBasis = 'distance';
+        } elseif ($zone !== null) {
+            $deliveryFee = $rate !== null ? (int) $rate->price : $fallbackFee;
+            $priceBasis = 'zone';
+        } else {
+            if ($clientPoint === null) {
+                throw new DomainException(
+                    'delivery.position_required',
+                    'Position manquante : placez un repère sur la carte pour obtenir un tarif.',
+                    422,
+                );
+            }
+
+            if ($vendorPoint === null) {
+                throw new DomainException(
+                    'delivery.vendor_position_required',
+                    "Le commerce n'a pas encore placé son point de retrait : livraison indisponible pour cette boutique.",
+                    422,
+                );
+            }
+
+            $deliveryFee = $fallbackFee;
+            $priceBasis = 'fallback';
+        }
 
         return [
             'zone' => $zone,
             'rate' => $rate,
-            'delivery_fee' => $distanceKm !== null ? max($minimumFee, $deliveryFee) : $deliveryFee,
+            'delivery_fee' => max($minimumFee, $deliveryFee),
             'distance_km' => $distanceKm,
             'distance_method' => $distance['method'] ?? null,
             'distance_provider' => $distance['provider'] ?? null,
             'distance_pricing_rule' => $distanceRule['snapshot'] ?? null,
+            'needs_pickup_pin' => ! $this->vendorHasPickupPin($vendor),
+            'price_basis' => $priceBasis,
         ];
+    }
+
+    /**
+     * Position du commerce retenue pour le calcul : pin de retrait, pin
+     * principal, puis centre officiel du lieu structuré.
+     *
+     * @return array{latitude: float, longitude: float, source: string, precision_m: int, mock: bool, resolved_from: ?string}|null
+     */
+    public function vendorPoint(Vendor $vendor): ?array
+    {
+        $data = GeoFields::forPricing([
+            'latitude' => $vendor->pickup_latitude ?? $vendor->latitude,
+            'longitude' => $vendor->pickup_longitude ?? $vendor->longitude,
+            'coordinate_source' => 'map',
+            'needs_review' => (bool) $vendor->pickup_needs_review,
+            'place' => GeoFields::placePayload($vendor),
+        ]);
+
+        try {
+            return GeoFields::resolveCoordinates($data, $vendor);
+        } catch (ValidationException) {
+            return null;
+        }
+    }
+
+    public function vendorHasPickupPin(Vendor $vendor): bool
+    {
+        return ($vendor->pickup_latitude !== null && $vendor->pickup_longitude !== null)
+            || ($vendor->latitude !== null && $vendor->longitude !== null);
+    }
+
+    /**
+     * @param  array<string, mixed>  $address
+     * @return array{latitude: float, longitude: float, source: string, precision_m: int, mock: bool, resolved_from: ?string}|null
+     */
+    private function clientPoint(array $address): ?array
+    {
+        try {
+            return GeoFields::resolveCoordinates($address);
+        } catch (ValidationException) {
+            return null;
+        }
     }
 
     /**
@@ -328,20 +412,24 @@ class DeliveryPricingService
      */
     public function snapshotForOrder(array $quote): array
     {
-        $rate = $quote['rate'];
-        $zone = $quote['zone'];
+        /** @var ?DeliveryRate $rate */
+        $rate = $quote['rate'] ?? null;
+        /** @var ?DeliveryZone $zone */
+        $zone = $quote['zone'] ?? null;
 
         return [
-            'zone_id' => $zone->id,
-            'zone_name' => $zone->name,
-            'zone_city' => $zone->city,
-            'identification_mode' => $zone->identification_mode->value,
+            'zone_id' => $zone?->id,
+            'zone_name' => $zone?->name ?? 'Livraison à distance',
+            'zone_city' => $zone?->city,
+            'identification_mode' => $zone?->identification_mode->value ?? 'distance',
             'rate_id' => $rate?->id,
             'vendor_id' => $rate?->vendor_id,
-            'price' => $rate?->price,
+            'price' => $rate?->price ?? (int) $quote['delivery_fee'],
             'is_vendor_specific' => $rate?->vendor_id !== null,
             'effective_from' => $rate?->effective_from?->toIso8601String(),
             'effective_to' => $rate?->effective_to?->toIso8601String(),
+            'needs_pickup_pin' => (bool) ($quote['needs_pickup_pin'] ?? false),
+            'price_basis' => $quote['price_basis'] ?? ($zone !== null ? 'zone' : 'distance'),
             'delivery_fee' => (int) $quote['delivery_fee'],
             'distance_km' => ($quote['distance_km'] ?? null) !== null
                 ? round($quote['distance_km'], 2)

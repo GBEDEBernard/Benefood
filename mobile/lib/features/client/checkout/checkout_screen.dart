@@ -51,6 +51,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   bool _summaryLoading = false;
   String? _summaryError;
 
+  /// Code serveur du dernier échec de devis, pour afficher l'action adaptée
+  /// (repère client manquant, boutique sans point de retrait, distance, etc.).
+  String? _summaryErrorCode;
+
   Order? _order;
   bool _creating = false;
 
@@ -118,17 +122,19 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           _summaryAddressKey = null;
           _summaryLoading = false;
           _summaryError = null;
+          _summaryErrorCode = null;
         });
         return;
       }
-      if (!address.hasCoordinates) {
+      if (!address.hasPosition) {
         setState(() {
           _summary = null;
           _summaryPayload = null;
           _summaryAddressKey = addressKey;
           _summaryLoading = false;
+          _summaryErrorCode = 'delivery.position_required';
           _summaryError =
-              'Positionnez cette adresse sur la carte pour calculer la livraison.';
+              'Position manquante : placez un repère sur la carte avant de commander.';
         });
         return;
       }
@@ -140,6 +146,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       _summaryPayload = null;
       _summaryAddressKey = addressKey;
       _summaryError = null;
+      _summaryErrorCode = null;
     });
     try {
       final summary = await widget.marketplace.orderSummary(
@@ -161,7 +168,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           _summaryLoading = false;
           _summary = null;
           _summaryPayload = null;
-          _summaryError = e.message;
+          _summaryErrorCode = e.code;
+          _summaryError = _checkoutErrorMessage(e);
         });
       }
     } finally {
@@ -265,10 +273,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     if (address == null) {
       return;
     }
-    if (!address.hasCoordinates) {
+    if (!address.hasPosition) {
       showToast(
         context,
-        'Positionnez votre adresse avant de choisir un livreur.',
+        'Position manquante : placez un repère sur la carte avant de choisir un livreur.',
         isError: true,
       );
       return;
@@ -466,7 +474,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       onTap: () => _selectAddress(a),
                     ),
                   if (_selectedAddress != null &&
-                      !_selectedAddress!.hasCoordinates)
+                      !_selectedAddress!.hasPosition)
                     Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       color: AppColors.orangeLight,
@@ -481,7 +489,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                             const SizedBox(width: 8),
                             const Expanded(
                               child: Text(
-                                'Cette adresse n’a pas de repère GPS. Positionnez-la sur la carte avant de commander.',
+                                'Cette adresse n’a pas de position (repère GPS ou lieu officiel). Positionnez-la sur la carte avant de commander.',
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   color: AppColors.orangeDark,
@@ -541,7 +549,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            '${_fulfillmentMethod == 'pickup' ? 'Commande impossible' : 'Livraison impossible'} : $_summaryError',
+                            _displaySummaryError(
+                              _fulfillmentMethod,
+                              _summaryError,
+                            ),
                             style: TextStyle(
                               color: Theme.of(
                                 context,
@@ -549,6 +560,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                             ),
                           ),
                         ),
+                        if (_checkoutErrorNeedsPin(_summaryErrorCode))
+                          TextButton(
+                            onPressed: _pinSelectedAddress,
+                            child: Text(context.tr('Positionner')),
+                          ),
                       ],
                     ),
                   ),
@@ -570,6 +586,36 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     method: _distanceMethodLabel(_summaryPayload),
                     estimated: _isEstimatedTariff(_summaryPayload),
                     onPin: _pinSelectedAddress,
+                  ),
+                if (!_summary!.isPickup &&
+                    _summaryPayload?['needs_pickup_pin'] == true)
+                  Card(
+                    color: AppColors.orangeLight,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(
+                            Icons.storefront_outlined,
+                            size: 18,
+                            color: AppColors.orangeDark,
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Cette boutique n’a pas encore placé son point de retrait : le tarif affiché est estimé. Vous pouvez tout de même commander.',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: AppColors.orangeDark,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 if (!_summary!.isPickup) const SizedBox(height: 8),
                 Card(
@@ -930,11 +976,67 @@ String _distanceMethodLabel(Map<String, dynamic>? payload) {
   };
 }
 
+const Set<String> _positionRequiredCodes = <String>{
+  'delivery.position_required',
+  'order.delivery.position_required',
+};
+
+/// Les commandes préfixent les codes de devis avec `order.`.
+String _bareCode(String? code) {
+  if (code == null) {
+    return '';
+  }
+  return code.startsWith('order.') ? code.substring('order.'.length) : code;
+}
+
+/// Traduit les codes métier du devis en messages d'action, sans doubler le
+/// préfixe ajouté par la carte d'erreur du checkout.
+String _checkoutErrorMessage(ApiException exception) {
+  final code = _bareCode(exception.code);
+  if (_positionRequiredCodes.contains(code) ||
+      _positionRequiredCodes.contains(exception.code)) {
+    return 'Position manquante : placez un repère sur la carte avant de commander.';
+  }
+
+  switch (code) {
+    case 'delivery.vendor_position_required':
+      return "Le commerce n'a pas encore placé son point de retrait : livraison indisponible pour cette boutique.";
+    case 'delivery.distance_too_far':
+      const prefix = 'Livraison impossible : ';
+      return exception.message.startsWith(prefix)
+          ? exception.message.substring(prefix.length)
+          : exception.message;
+    default:
+      return exception.message;
+  }
+}
+
+bool _checkoutErrorNeedsPin(String? code) =>
+    _positionRequiredCodes.contains(code) ||
+    _positionRequiredCodes.contains(_bareCode(code));
+
+String _displaySummaryError(String fulfillmentMethod, String? message) {
+  if (message == null || message.isEmpty) {
+    return '';
+  }
+  final prefix = fulfillmentMethod == 'pickup'
+      ? 'Commande impossible'
+      : 'Livraison impossible';
+  if (message.startsWith(prefix) || message.startsWith('Position manquante')) {
+    return message;
+  }
+  return '$prefix : $message';
+}
+
 bool _isEstimatedTariff(Map<String, dynamic>? payload) {
   if (payload == null) {
     return false;
   }
-  if (payload['precision_low'] == true) {
+  if (payload['precision_low'] == true || payload['needs_pickup_pin'] == true) {
+    return true;
+  }
+  final basis = payload['price_basis']?.toString().toLowerCase().trim();
+  if (basis != null && basis.isNotEmpty && basis != 'distance') {
     return true;
   }
   final raw = (payload['delivery_distance_method'] ??

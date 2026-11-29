@@ -199,6 +199,7 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
   late Future<_PickerSource> _source;
   final MapController _mapController = MapController();
   Timer? _reverseDebounce;
+  CancelToken? _reverseToken;
   bool _locating = false;
   bool _reversing = false;
   bool _pinDragMode = false;
@@ -223,6 +224,7 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
   @override
   void dispose() {
     _reverseDebounce?.cancel();
+    _reverseToken?.cancel();
     _mapController.dispose();
     super.dispose();
   }
@@ -408,8 +410,14 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
       _pinWarning = null;
       _pinPlace = null;
       _reversing = true;
+      // Le sélecteur de hiérarchie est reconstruit : un choix de liste fait
+      // avant le déplacement ne doit pas survivre au nouveau repère.
+      _hierarchyGeneration++;
     });
     _reverseDebounce?.cancel();
+    // Une réponse en vol pour l'ancien point ne doit jamais écraser le pin.
+    _reverseToken?.cancel();
+    _reverseToken = null;
     _reverseDebounce = Timer(
       const Duration(milliseconds: 450),
       () => _reversePin(point),
@@ -417,6 +425,9 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
   }
 
   Future<void> _reversePin(GeoPoint point, {String? country}) async {
+    _reverseToken?.cancel();
+    final token = CancelToken();
+    _reverseToken = token;
     setState(() => _reversing = true);
     GeoPlace? place;
     try {
@@ -424,11 +435,14 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
         point.latitude,
         point.longitude,
         country: country ?? AppConfig.beninCountryCode,
+        token: token,
       );
+    } on LocationRequestCancelled {
+      return;
     } catch (_) {
       place = null;
     }
-    if (!mounted) {
+    if (!mounted || token.isCancelled || _pin != point) {
       return;
     }
 
@@ -463,6 +477,8 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
 
   void _discardPin(String message) {
     _reverseDebounce?.cancel();
+    _reverseToken?.cancel();
+    _reverseToken = null;
     setState(() {
       _pin = null;
       _pinPlace = null;
@@ -899,6 +915,11 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
   /// Candidat choisi dans la recherche ou la hiérarchie, validé par le bouton.
   GeoPlace? _pendingPlace;
 
+  /// Vrai seulement après un choix explicite dans une liste. Le simple
+  /// pré-remplissage issu du reverse ne doit jamais écraser les coordonnées
+  /// du pin : c'est le point confirmé qui fait foi pour la tarification.
+  bool _listSelectionAfterPin = false;
+
   int? get _deepestDivisionIndex {
     for (var index = _selectedDivisions.length - 1; index >= 0; index--) {
       if (_selectedDivisions[index] != null) {
@@ -1280,6 +1301,7 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
       _searchResults = const [];
       _searchError = null;
       _pendingPlace = null;
+      _listSelectionAfterPin = false;
       _resetHierarchy();
     });
   }
@@ -1317,6 +1339,7 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
     setState(() {
       _selectedDivisions[index] = division;
       _pendingPlace = null;
+      _listSelectionAfterPin = true;
       _clearLowerLevels(index);
       final next = index + 1;
       if (next < _selectedDivisions.length) {
@@ -1338,6 +1361,7 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
       _divisionPage[index] = 1;
       _divisionItems[index] = const [];
       _pendingPlace = null;
+      _listSelectionAfterPin = false;
       _clearLowerLevels(index);
       _startDivisionLoad(index);
     });
@@ -1363,6 +1387,7 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
       _localityItems = const [];
       _locality = null;
       _pendingPlace = null;
+      _listSelectionAfterPin = false;
       _startLocalityLoad();
     });
   }
@@ -1475,7 +1500,10 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
   double? get _pinPrecision =>
       widget.pinPoint == null ? null : widget.pinAccuracyM;
 
-  CityAreaSelection _hierarchySelection({GeoLocality? locality}) {
+  CityAreaSelection _hierarchySelection({
+    GeoLocality? locality,
+    bool useListPoint = false,
+  }) {
     final division = _deepestDivision;
     final selectedLocality = locality ?? _locality;
     final place = PlaceSelection.fromHierarchy(
@@ -1486,14 +1514,19 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
       locality: selectedLocality,
       adresseComplement: widget.initialAddress ?? '',
     );
-    final latitude =
-        widget.pinPoint?.latitude ?? selectedLocality?.latitude ?? division?.latitude;
-    final longitude =
-        widget.pinPoint?.longitude ?? selectedLocality?.longitude ?? division?.longitude;
+    final pin = widget.pinPoint;
+    final listLatitude = selectedLocality?.latitude ?? division?.latitude;
+    final listLongitude = selectedLocality?.longitude ?? division?.longitude;
+    final hasListPoint = listLatitude != null && listLongitude != null;
+    // Un choix dans la liste déplace le repère : les coordonnées d'un pin
+    // précédent ne peuvent pas rester associées à un autre quartier.
+    final useList = useListPoint && hasListPoint;
+    final latitude = useList ? listLatitude : pin?.latitude ?? listLatitude;
+    final longitude = useList ? listLongitude : pin?.longitude ?? listLongitude;
     final label = place.displayLabel.isEmpty
         ? _country.name
         : place.displayLabel;
-    final source = _coordinateSource('manual');
+    final source = useList ? 'manual' : _coordinateSource('manual');
 
     return CityAreaSelection(
       city: label,
@@ -1507,17 +1540,17 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
         localityId: selectedLocality?.id,
         latitude: latitude,
         longitude: longitude,
-        accuracyM: _pinPrecision,
+        accuracyM: useList ? null : _pinPrecision,
         source: apiLocationSource(source),
-        recordedAt: widget.pinPoint == null ? null : widget.pinRecordedAt,
+        recordedAt: useList || pin == null ? null : widget.pinRecordedAt,
       ),
       place: place,
       coordinateSource: source,
-      precisionM: _pinPrecision,
+      precisionM: useList ? null : _pinPrecision,
     );
   }
 
-  CityAreaSelection _placeSelection(GeoPlace place) {
+  CityAreaSelection _placeSelection(GeoPlace place, {bool useListPoint = false}) {
     final structured = PlaceSelection.fromPlace(
       place,
       paysCode: _country.code,
@@ -1528,9 +1561,14 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
         ? place.name
         : structured.displayLabel;
     final pin = widget.pinPoint;
-    final latitude = pin?.latitude ?? place.latitude;
-    final longitude = pin?.longitude ?? place.longitude;
-    final source = _coordinateSource('geocoded');
+    final hasListPoint = place.latitude != null && place.longitude != null;
+    // Un choix dans la liste déplace le repère : on ne peut pas conserver les
+    // coordonnées d'un pin précédent avec un autre quartier officiel.
+    final useList = useListPoint && hasListPoint;
+    final latitude = useList ? place.latitude : pin?.latitude ?? place.latitude;
+    final longitude =
+        useList ? place.longitude : pin?.longitude ?? place.longitude;
+    final source = useList ? 'manual' : _coordinateSource('geocoded');
 
     return CityAreaSelection(
       city: label,
@@ -1545,21 +1583,24 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
               divisionId: place.isLocality ? null : place.id,
               localityId: place.isLocality
                   ? place.id
-                  : place.componentId('locality'),
+                  : (place.localityId ?? place.componentId('locality')),
               latitude: latitude,
               longitude: longitude,
-              accuracyM: _pinPrecision,
+              accuracyM: useList ? place.precisionM : _pinPrecision,
               source: apiLocationSource(source),
-              recordedAt: pin == null ? null : widget.pinRecordedAt,
+              recordedAt: useList || pin == null ? null : widget.pinRecordedAt,
             ),
       place: structured,
       coordinateSource: source,
-      precisionM: _pinPrecision,
+      precisionM: useList ? place.precisionM : _pinPrecision,
     );
   }
 
   void _selectPlace(GeoPlace place) {
-    setState(() => _pendingPlace = place);
+    setState(() {
+      _pendingPlace = place;
+      _listSelectionAfterPin = true;
+    });
   }
 
   bool get _canValidate =>
@@ -1650,9 +1691,10 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
   }
 
   Future<void> _validateSelection() async {
+    final useListPoint = _listSelectionAfterPin;
     var selection = _pendingPlace == null
-        ? _hierarchySelection()
-        : _placeSelection(_pendingPlace!);
+        ? _hierarchySelection(useListPoint: useListPoint)
+        : _placeSelection(_pendingPlace!, useListPoint: useListPoint);
 
     final distance = _pinChosenDistanceMeters;
     if (distance != null) {
@@ -2026,6 +2068,7 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
               onTap: () => setState(() {
                 _locality = null;
                 _pendingPlace = null;
+                _listSelectionAfterPin = true;
               }),
             ),
             _localitySectionContent(),
@@ -2097,6 +2140,7 @@ class _GeoHierarchyPickerState extends State<_GeoHierarchyPicker> {
             onTap: () => setState(() {
               _locality = locality;
               _pendingPlace = null;
+              _listSelectionAfterPin = true;
             }),
           ),
         if (_localityMeta.hasMore)

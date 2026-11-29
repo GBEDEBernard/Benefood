@@ -5,9 +5,13 @@ namespace Tests\Feature;
 use App\Enums\VendorStatus;
 use App\Models\DeliveryRate;
 use App\Models\DeliveryZone;
+use App\Models\GeoCountry;
+use App\Models\GeoDivision;
+use App\Models\GeoLocality;
 use App\Models\Vendor;
 use Database\Seeders\RolesAndPermissionsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -20,11 +24,23 @@ class DeliveryQuoteApiTest extends TestCase
         parent::setUp();
 
         $this->seed(RolesAndPermissionsSeeder::class);
+        Cache::flush();
     }
 
     private function activeVendor(): Vendor
     {
         return Vendor::factory()->create(['status' => VendorStatus::Active->value]);
+    }
+
+    private function vendorWithPin(float $latitude, float $longitude): Vendor
+    {
+        $vendor = $this->activeVendor();
+        $vendor->update([
+            'pickup_latitude' => $latitude,
+            'pickup_longitude' => $longitude,
+        ]);
+
+        return $vendor;
     }
 
     private function quote(array $address, ?Vendor $vendor = null): TestResponse
@@ -96,7 +112,7 @@ class DeliveryQuoteApiTest extends TestCase
 
         $this->quote(['latitude' => 6.37, 'longitude' => 2.39], $vendor)
             ->assertStatus(422)
-            ->assertJsonPath('errors.0.code', 'delivery.zone_not_found');
+            ->assertJsonPath('errors.0.code', 'delivery.vendor_position_required');
     }
 
     public function test_quote_distance_match_within_radius(): void
@@ -119,7 +135,7 @@ class DeliveryQuoteApiTest extends TestCase
 
         $this->quote(['latitude' => 9.0, 'longitude' => 2.0], $vendor)
             ->assertStatus(422)
-            ->assertJsonPath('errors.0.code', 'delivery.zone_not_found');
+            ->assertJsonPath('errors.0.code', 'delivery.vendor_position_required');
     }
 
     public function test_quote_does_not_crash_when_distance_zone_receives_address_without_coordinates(): void
@@ -167,7 +183,8 @@ class DeliveryQuoteApiTest extends TestCase
 
         $this->quote(['city' => 'Parakou'])
             ->assertStatus(422)
-            ->assertJsonPath('errors.0.code', 'delivery.zone_not_found');
+            ->assertJsonPath('errors.0.code', 'delivery.position_required')
+            ->assertJsonPath('errors.0.message', 'Position manquante : placez un repère sur la carte pour obtenir un tarif.');
     }
 
     public function test_quote_zone_without_rate_uses_the_configured_default_fee(): void
@@ -199,5 +216,97 @@ class DeliveryQuoteApiTest extends TestCase
         ]))
             ->assertStatus(422)
             ->assertJsonStructure(['errors' => [['code', 'message', 'field']]]);
+    }
+
+    public function test_quote_uses_distance_when_no_zone_matches_both_points(): void
+    {
+        config()->set('beninfood.delivery_pricing.road_distance_enabled', false);
+        $vendor = $this->vendorWithPin(6.36, 2.40);
+
+        $this->quote(['latitude' => 6.37, 'longitude' => 2.41], $vendor)
+            ->assertOk()
+            ->assertJsonPath('data.zone', null)
+            ->assertJsonPath('data.price_basis', 'distance')
+            ->assertJsonPath('data.needs_pickup_pin', false)
+            ->assertJsonPath('data.distance_km', fn ($km) => $km > 1 && $km < 2);
+    }
+
+    public function test_quote_without_client_position_has_a_dedicated_error(): void
+    {
+        $vendor = $this->vendorWithPin(6.36, 2.40);
+
+        $this->quote(['city' => 'Parakou'], $vendor)
+            ->assertStatus(422)
+            ->assertJsonPath('errors.0.code', 'delivery.position_required')
+            ->assertJsonPath('errors.0.message', 'Position manquante : placez un repère sur la carte pour obtenir un tarif.');
+    }
+
+    public function test_quote_without_vendor_pin_has_a_dedicated_error(): void
+    {
+        $vendor = $this->activeVendor();
+
+        $this->quote(['latitude' => 6.37, 'longitude' => 2.41], $vendor)
+            ->assertStatus(422)
+            ->assertJsonPath('errors.0.code', 'delivery.vendor_position_required')
+            ->assertJsonPath('errors.0.message', "Le commerce n'a pas encore placé son point de retrait : livraison indisponible pour cette boutique.");
+    }
+
+    public function test_quote_rejects_distance_beyond_configured_maximum(): void
+    {
+        config()->set('beninfood.delivery_pricing.road_distance_enabled', false);
+        config()->set('beninfood.delivery_pricing.max_delivery_km', 1);
+        $vendor = $this->vendorWithPin(6.36, 2.40);
+
+        $this->quote(['latitude' => 6.38, 'longitude' => 2.42], $vendor)
+            ->assertStatus(422)
+            ->assertJsonPath('errors.0.code', 'delivery.distance_too_far')
+            ->assertJsonPath('errors.0.message', 'Livraison impossible : la distance dépasse 1 km.');
+    }
+
+    public function test_quote_old_needs_review_address_uses_official_center_and_is_estimated(): void
+    {
+        config()->set('beninfood.delivery_pricing.road_distance_enabled', false);
+        $vendor = $this->vendorWithPin(6.36, 2.40);
+        $country = GeoCountry::factory()->create(['code' => 'BJ', 'name' => 'Bénin']);
+        $division = GeoDivision::factory()->create([
+            'country_id' => $country->id,
+            'level' => 'commune',
+        ]);
+        $locality = GeoLocality::factory()->create([
+            'country_id' => $country->id,
+            'division_id' => $division->id,
+            'latitude' => 6.37,
+            'longitude' => 2.41,
+        ]);
+
+        $this->quote([
+            'needs_review' => true,
+            'latitude' => 51.5,
+            'longitude' => -0.12,
+            'place' => [
+                'pays' => 'BJ',
+                'quartier_id' => $locality->id,
+            ],
+        ], $vendor)
+            ->assertOk()
+            ->assertJsonPath('data.price_basis', 'distance')
+            ->assertJsonPath('data.precision_low', true)
+            ->assertJsonPath('data.coordinates.latitude', 6.37)
+            ->assertJsonPath('data.coordinates.longitude', 2.41);
+    }
+
+    public function test_quote_zone_fallback_keeps_estimated_price_when_vendor_has_no_pin(): void
+    {
+        $vendor = $this->activeVendor();
+        $zone = DeliveryZone::factory()->create(['name' => 'Cotonou Centre', 'city' => 'Cotonou']);
+        DeliveryRate::factory()->create(['zone_id' => $zone->id, 'price' => 1500]);
+
+        $this->quote(['city' => 'Cotonou'], $vendor)
+            ->assertOk()
+            ->assertJsonPath('data.zone.id', $zone->id)
+            ->assertJsonPath('data.price_basis', 'zone')
+            ->assertJsonPath('data.needs_pickup_pin', true)
+            ->assertJsonPath('data.precision_low', true)
+            ->assertJsonPath('data.delivery_fee', 1500);
     }
 }

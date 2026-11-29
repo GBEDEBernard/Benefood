@@ -115,7 +115,40 @@ class OrderFlowTest extends TestCase
 
         $this->postJson('/api/v1/orders', ['address_id' => $address->id])
             ->assertStatus(422)
-            ->assertJsonPath('errors.0.code', 'order.delivery_location_required');
+            ->assertJsonPath('errors.0.code', 'order.delivery.position_required')
+            ->assertJsonPath('errors.0.message', 'Position manquante : placez un repère sur la carte avant de commander.');
+    }
+
+    public function test_summary_and_order_use_distance_when_no_zone_exists(): void
+    {
+        config()->set('beninfood.delivery_pricing.road_distance_enabled', false);
+        $client = $this->actingUser('client');
+        $vendor = $this->activeVendor($client);
+        $vendor->update([
+            'pickup_latitude' => 6.36,
+            'pickup_longitude' => 2.40,
+        ]);
+        $product = $this->vendorProduct($vendor, price: 500, stock: 10);
+        $address = $this->clientAddress($client);
+        $address->update([
+            'latitude' => 6.37,
+            'longitude' => 2.41,
+        ]);
+        $this->addToCart($client, $product, 2);
+
+        $summary = $this->postJson('/api/v1/orders/summary', ['address_id' => $address->id])
+            ->assertOk()
+            ->assertJsonPath('data.delivery_zone.id', null)
+            ->assertJsonPath('data.price_basis', 'distance')
+            ->assertJsonPath('data.needs_pickup_pin', false)
+            ->json('data');
+
+        $reference = $this->placeOrder($client, $address);
+        $order = Order::where('reference', $reference)->firstOrFail();
+
+        $this->assertSame($summary['delivery_fee'], $order->delivery_fee);
+        $this->assertNull($order->zone_id);
+        $this->assertSame('distance', $order->delivery_rate_snapshot['price_basis']);
     }
 
     public function test_commission_changes_apply_immediately_to_new_orders_only(): void

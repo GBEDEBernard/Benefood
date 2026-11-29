@@ -308,6 +308,7 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
   PlaceSelection? _place;
   String? _coordinateSource;
   double? _precisionM;
+  CancelToken? _reverseToken;
 
   @override
   void initState() {
@@ -318,6 +319,12 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
     _geo = widget.address.geo;
     _coordinateSource = _geo?.source;
     _precisionM = _geo?.accuracyM;
+  }
+
+  @override
+  void dispose() {
+    _reverseToken?.cancel();
+    super.dispose();
   }
 
   Future<void> _locate() async {
@@ -350,6 +357,9 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
     String source = 'map',
     double? precisionM,
   }) async {
+    _reverseToken?.cancel();
+    final token = CancelToken();
+    _reverseToken = token;
     setState(() {
       _latitude = latitude;
       _longitude = longitude;
@@ -360,8 +370,8 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
       _place = null;
     });
     try {
-      final place = await _locations.reverse(latitude, longitude);
-      if (!mounted) {
+      final place = await _locations.reverse(latitude, longitude, token: token);
+      if (!mounted || token.isCancelled) {
         return;
       }
       if (place == null) {
@@ -376,8 +386,10 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
         _geo = place.toSelection(null, source: source);
         _place = _officialPlace(place, widget.address.fullAddress ?? '');
       });
+    } on LocationRequestCancelled {
+      return;
     } catch (_) {
-      if (mounted) {
+      if (mounted && !token.isCancelled) {
         showToast(
           context,
           'Lieu officiel indisponible pour cette position : seule la coordonnée sera enregistrée.',
@@ -502,6 +514,11 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
   PlaceSelection? _place;
   String? _coordinateSource;
   double? _precisionM;
+  CancelToken? _reverseToken;
+
+  /// Valeurs pré-remplies par le géocodage : elles seules peuvent être
+  /// remplacées par un reverse ultérieur, jamais le texte saisi à la main.
+  final Set<String> _generatedFields = <String>{};
 
   @override
   void initState() {
@@ -511,6 +528,7 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
 
   @override
   void dispose() {
+    _reverseToken?.cancel();
     _label.dispose();
     _city.dispose();
     _area.dispose();
@@ -518,6 +536,20 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
     _landmark.dispose();
     _contactPhone.dispose();
     super.dispose();
+  }
+
+  /// Remplit un champ seulement s'il est vide ou s'il contient une valeur que
+  /// nous avions nous-mêmes générée : le texte saisi à la main est sacré.
+  void _fillGenerated(TextEditingController controller, String value) {
+    if (value.trim().isEmpty) {
+      return;
+    }
+    final current = controller.text.trim();
+    if (current.isNotEmpty && !_generatedFields.contains(current)) {
+      return;
+    }
+    controller.text = value;
+    _generatedFields.add(value);
   }
 
   /// Rattache le point déplacé (GPS ou carte) au référentiel officiel.
@@ -530,6 +562,9 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
     required String source,
     double? precisionM,
   }) async {
+    _reverseToken?.cancel();
+    final token = CancelToken();
+    _reverseToken = token;
     setState(() {
       _latitude = latitude;
       _longitude = longitude;
@@ -540,8 +575,12 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
       _place = null;
     });
     try {
-      final place = await _locations.reverse(latitude, longitude);
-      if (!mounted) {
+      final place = await _locations.reverse(
+        latitude,
+        longitude,
+        token: token,
+      );
+      if (!mounted || token.isCancelled) {
         return;
       }
       if (place == null) {
@@ -555,18 +594,17 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
       final structured = _officialPlace(place, _address.text.trim());
       setState(() {
         _geo = place.toSelection(null, source: source);
-        _place = structured;
-        final label = structured.displayLabel;
-        if (label.isNotEmpty) {
-          _city.text = label;
+        _fillGenerated(_city, structured.displayLabel);
+        if (structured.quartierNom != null) {
+          _fillGenerated(_area, structured.quartierNom!);
         }
-        final quartier = structured.quartierNom;
-        if (quartier != null && quartier.isNotEmpty) {
-          _area.text = quartier;
-        }
+        _fillGenerated(_address, structured.fullAddress);
+        _place = structured.copyWith(adresseComplement: _address.text.trim());
       });
+    } on LocationRequestCancelled {
+      return;
     } catch (_) {
-      if (mounted) {
+      if (mounted && !token.isCancelled) {
         showToast(
           context,
           'Position modifiée : lieu officiel indisponible. Seules les coordonnées seront enregistrées.',
@@ -595,13 +633,13 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
 
     setState(() {
       if (geo.city != null && _city.text.trim().isEmpty) {
-        _city.text = geo.city!;
+        _fillGenerated(_city, geo.city!);
       }
       if (geo.area != null) {
         if (_address.text.trim().isEmpty) {
-          _address.text = geo.area!;
+          _fillGenerated(_address, geo.area!);
         } else if (_area.text.trim().isEmpty) {
-          _area.text = geo.area!;
+          _fillGenerated(_area, geo.area!);
         }
       }
     });

@@ -99,6 +99,9 @@ return [
         // Haversine × ce coefficient et on enregistre distance_method.
         'road_distance_enabled' => (bool) env('BENINFOOD_DELIVERY_ROAD_DISTANCE', true),
         'fallback_distance_coefficient' => (float) env('BENINFOOD_DELIVERY_FALLBACK_DISTANCE_COEFFICIENT', 1.0),
+        // Au-delà de cette distance, la livraison est refusée proprement :
+        // ni devis ni commande ne peuvent être calculés à l'aveugle.
+        'max_delivery_km' => (float) env('BENINFOOD_MAX_DELIVERY_KM', 60),
     ],
 
     /*
@@ -348,6 +351,9 @@ return [
             'urban' => (float) env('BENINFOOD_PLACE_CONSISTENCY_URBAN_KM', 2),
             'rural' => (float) env('BENINFOOD_PLACE_CONSISTENCY_RURAL_KM', 5),
         ],
+        // Rayon maximal entre un point GPS et le centre IGN d'une localité
+        // pour que le géocodage inversé rattache cette localité au point.
+        'reverse_locality_max_km' => (float) env('BENINFOOD_REVERSE_LOCALITY_MAX_KM', 3),
     ],
 
     /*

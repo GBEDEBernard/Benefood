@@ -184,7 +184,11 @@ class GeoController extends Controller
         );
 
         if ($result === null) {
-            return Api::error('Aucune localité connue pour ces coordonnées.', 'not_found', 404);
+            return Api::error(
+                'Position manquante : placez un repère sur la carte dans le référentiel officiel.',
+                'geo.position_required',
+                404,
+            );
         }
 
         return Api::ok($result);

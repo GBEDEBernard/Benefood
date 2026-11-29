@@ -10,6 +10,7 @@ use App\Support\Api;
 use App\Support\GeoFields;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 /**
  * M5 — Devis de livraison avant validation de commande (J73).
@@ -26,6 +27,7 @@ class DeliveryQuoteController extends Controller
             'address_text' => ['nullable', 'string', 'max:255'],
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'needs_review' => ['sometimes', 'boolean'],
         ];
 
         foreach (GeoFields::placeRules() as $key => $rules) {
@@ -49,7 +51,7 @@ class DeliveryQuoteController extends Controller
             return Api::error('Boutique introuvable.', 'vendor.not_found', 404);
         }
 
-        $address = $data['address'];
+        $address = GeoFields::forPricing($data['address']);
         $place = isset($address['place']) ? GeoFields::normalizePlace($address['place']) : null;
         $coordinateInput = array_merge($address, $place === null
             ? []
@@ -57,9 +59,19 @@ class DeliveryQuoteController extends Controller
         // Un devis par nom de zone ou par quartier reste valable sans pin :
         // la résolution GPS n'est appelée que lorsqu'il y a quelque chose à
         // résoudre.
-        $point = ($coordinateInput['latitude'] ?? null) !== null || $place !== null
-            ? GeoFields::resolveCoordinates($coordinateInput)
-            : null;
+        try {
+            $point = ($coordinateInput['latitude'] ?? null) !== null || $place !== null
+                ? GeoFields::resolveCoordinates($coordinateInput)
+                : null;
+        } catch (ValidationException $exception) {
+            $message = $exception->errors()['latitude'][0] ?? 'placez un repère sur la carte pour obtenir un tarif.';
+
+            return Api::error(
+                str_starts_with($message, 'Position manquante') ? $message : 'Position manquante : '.$message,
+                'delivery.position_required',
+                422,
+            );
+        }
 
         if ($point !== null) {
             $address['latitude'] = $point['latitude'];
@@ -71,7 +83,7 @@ class DeliveryQuoteController extends Controller
         $meta = GeoFields::coordinateMeta($point ?? ['source' => 'manual', 'precision_m' => 0]);
 
         return Api::ok([
-            'zone' => [
+            'zone' => $quote['zone'] === null ? null : [
                 'id' => $quote['zone']->id,
                 'name' => $quote['zone']->name,
                 'city' => $quote['zone']->city,
@@ -87,7 +99,9 @@ class DeliveryQuoteController extends Controller
             'matched_by' => $details['matched_by'] ?? null,
             'distance_km' => $quote['distance_km'] !== null ? round($quote['distance_km'], 2) : null,
             'distance_method' => $quote['distance_method'] ?? null,
-            'precision_low' => $meta['precision_low'],
+            'price_basis' => $quote['price_basis'],
+            'needs_pickup_pin' => $quote['needs_pickup_pin'],
+            'precision_low' => $meta['precision_low'] || $quote['needs_pickup_pin'],
             'place' => $place,
             'coordinates' => [
                 'latitude' => $point['latitude'] ?? null,

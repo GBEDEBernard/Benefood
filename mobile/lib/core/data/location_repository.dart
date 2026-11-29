@@ -128,15 +128,26 @@ class LocationRepository {
     token: token,
   );
 
+  /// Géocodage inversé : la clé de cache arrondit le point à 5 décimales
+  /// (~1 m) et inclut le pays, afin qu'un déplacement minuscule du pin ne
+  /// déclenche pas une requête réseau supplémentaire.
   Future<GeoPlace?> reverse(
     double latitude,
     double longitude, {
     String? country,
     CancelToken? token,
-  }) => _run(
-    () => _api.geoReverse(latitude, longitude, country: country),
-    token: token,
-  );
+  }) {
+    final key = 'reverse|${latitude.toStringAsFixed(5)}|'
+        '${longitude.toStringAsFixed(5)}|${country ?? ''}';
+
+    return _cached(
+      key,
+      () => _run(
+        () => _api.geoReverse(latitude, longitude, country: country),
+        token: token,
+      ),
+    );
+  }
 
   void clearCache() {
     _cache.clear();

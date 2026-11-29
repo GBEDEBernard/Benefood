@@ -189,6 +189,10 @@ class GeoPlace {
     this.dataUpdatedAt,
     this.locationSource,
     this.accuracyM,
+    this.localityId,
+    this.precisionLevel,
+    this.precisionM,
+    this.distanceM,
     this.isMocked,
   });
 
@@ -213,6 +217,13 @@ class GeoPlace {
   /// simulée lorsque le plugin ne fournit pas `Position.isMocked`.
   final String? locationSource;
   final double? accuracyM;
+
+  /// Identifiant de la localité renvoyé par le géocodage inversé officiel,
+  /// y compris quand le résultat est une subdivision (`kind != locality`).
+  final String? localityId;
+  final String? precisionLevel;
+  final double? precisionM;
+  final double? distanceM;
   final bool? isMocked;
 
   String get display => label ?? path.join(' › ');
@@ -249,6 +260,14 @@ class GeoPlace {
     dataUpdatedAt: _sOrNull(json['data_updated_at']),
     locationSource: _sOrNull(_componentOrValue(json, 'location_source')),
     accuracyM: _d(json['accuracy_m'] ?? _componentOrValue(json, 'accuracy_m')),
+    localityId: _stringId(json['locality']) ??
+        _stringId(json['locality_id']) ??
+        _stringId(_componentOrValue(json, 'locality_id')),
+    precisionLevel: _sOrNull(
+      json['precision_level'] ?? _componentOrValue(json, 'precision_level'),
+    ),
+    precisionM: _d(json['precision_m'] ?? _componentOrValue(json, 'precision_m')),
+    distanceM: _d(json['distance_m']),
     isMocked: _bool(json['is_mocked'] ?? _componentOrValue(json, 'is_mocked')),
   );
 
@@ -263,9 +282,10 @@ class GeoPlace {
     return GeoReferenceSelection(
       countryCode: countryCode,
       divisionId: isLocality ? null : id,
-      localityId: isLocality ? id : null,
+      localityId: isLocality ? id : localityId,
       latitude: latitude,
       longitude: longitude,
+      accuracyM: precisionM ?? accuracyM,
       source: source,
     );
   }

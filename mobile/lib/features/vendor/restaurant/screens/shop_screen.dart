@@ -117,6 +117,10 @@ class ShopScreen extends StatelessWidget {
             padding: const EdgeInsets.all(16),
             children: [
               _buildProfileCard(context),
+              if (!_vendor.hasPickupPin) ...[
+                const SizedBox(height: 12),
+                _buildPickupPinAlert(context),
+              ],
               const SizedBox(height: 24),
               const _SettingsTitle('Horaires'),
               const SizedBox(height: 8),
@@ -230,6 +234,66 @@ class ShopScreen extends StatelessWidget {
             email: v.email,
           ),
         ],
+      ),
+    );
+  }
+
+  /// Avertissement non bloquant : la boutique reste active et les commandes
+  /// restent possibles, mais le tarif ne peut pas être calculé au plus juste.
+  Widget _buildPickupPinAlert(BuildContext context) {
+    return Container(
+      decoration: RestaurantPalette.cardDecoration,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(
+              Icons.storefront_outlined,
+              size: 20,
+              color: RestaurantPalette.orange,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    context.tr('Point de retrait à placer'),
+                    style: const TextStyle(
+                      color: RestaurantPalette.darkText,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    context.tr(
+                      'Sans repère sur la carte, le tarif de livraison reste estimé. Vous pouvez continuer à vendre.',
+                    ),
+                    style: const TextStyle(
+                      color: RestaurantPalette.darkText,
+                      fontSize: 12,
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: () => _openEditor(
+                        context,
+                        ShopAddressEditScreen(
+                          vendor: _vendor,
+                          marketplace: marketplace,
+                        ),
+                      ),
+                      child: Text(context.tr('Placer le repère')),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

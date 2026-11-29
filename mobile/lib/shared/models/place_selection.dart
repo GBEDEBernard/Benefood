@@ -110,7 +110,9 @@ class PlaceSelection {
     // Un géocodage inversé peut renvoyer une subdivision (`kind != locality`)
     // tout en portant l'identifiant de la localité dans `components` : on le
     // récupère au lieu de perdre le quartier officiel.
-    final localityId = isLocality ? place.id : place.componentId('locality');
+    final localityId = isLocality
+        ? place.id
+        : (place.localityId ?? place.componentId('locality'));
     final localityName = isLocality
         ? place.name
         : _firstNonEmpty([

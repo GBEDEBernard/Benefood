@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\DomainException;
 use App\Http\Controllers\Controller;
 use App\Models\Vendor;
 use App\Services\DeliveryPricingService;
@@ -9,6 +10,7 @@ use App\Support\Api;
 use App\Support\GeoFields;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class CheckoutController extends Controller
 {
@@ -20,27 +22,29 @@ class CheckoutController extends Controller
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
             'client_latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'client_longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'needs_review' => ['sometimes', 'boolean'],
         ], GeoFields::placeRules()));
 
         $clientLat = $data['latitude'] ?? $data['client_latitude'] ?? null;
         $clientLng = $data['longitude'] ?? $data['client_longitude'] ?? null;
-
-        if (($clientLat === null || $clientLng === null) && isset($data['place'])) {
-            $place = GeoFields::normalizePlace($data['place']);
-            $point = GeoFields::resolveCoordinates([
-                'place' => $place,
-                'country_code' => $place['pays'],
-            ]);
-            $clientLat = $point['latitude'];
-            $clientLng = $point['longitude'];
-        }
+        $place = isset($data['place']) ? GeoFields::normalizePlace($data['place']) : null;
 
         if ($clientLat === null || $clientLng === null) {
-            return Api::error(
-                'Les coordonnées du client sont requises pour calculer la livraison.',
-                'checkout.coordinates_required',
-                400,
-            );
+            $point = null;
+
+            if ($place !== null) {
+                try {
+                    $point = GeoFields::resolveCoordinates([
+                        'place' => $place,
+                        'country_code' => $place['pays'],
+                    ]);
+                } catch (ValidationException) {
+                    $point = null;
+                }
+            }
+
+            $clientLat = $point['latitude'] ?? null;
+            $clientLng = $point['longitude'] ?? null;
         }
 
         $vendor = Vendor::find($data['vendor_id']);
@@ -49,55 +53,46 @@ class CheckoutController extends Controller
             return Api::error('Boutique introuvable.', 'vendor.not_found', 404);
         }
 
-        $vendorPoint = GeoFields::resolveCoordinates([
-            'latitude' => $vendor->latitude,
-            'longitude' => $vendor->longitude,
-            'coordinate_source' => 'map',
-        ], $vendor);
-
-        $clientPoint = GeoFields::resolveCoordinates([
+        $address = GeoFields::forPricing([
+            'city' => $data['city'] ?? null,
+            'area' => $data['area'] ?? null,
+            'address_text' => $data['address_text'] ?? null,
             'latitude' => $clientLat,
             'longitude' => $clientLng,
+            'place' => $place,
+            'country_code' => $place['pays'] ?? null,
             'coordinate_source' => 'map',
+            'needs_review' => (bool) ($data['needs_review'] ?? false),
         ]);
-
-        if ($vendorPoint === null || $clientPoint === null) {
-            return Api::error(
-                'Impossible de calculer la distance de livraison.',
-                'checkout.distance_unavailable',
-                400,
-            );
-        }
 
         /** @var DeliveryPricingService $pricing */
         $pricing = app(DeliveryPricingService::class);
-        $distance = $pricing->billableDistanceKm(
-            $vendorPoint['latitude'],
-            $vendorPoint['longitude'],
-            $clientPoint['latitude'],
-            $clientPoint['longitude'],
-        );
 
-        if ($distance === null) {
-            return Api::error(
-                'Impossible de calculer la distance de livraison.',
-                'checkout.distance_unavailable',
-                400,
-            );
+        try {
+            $quote = $pricing->quoteForVendor($vendor, $address);
+        } catch (DomainException $exception) {
+            return Api::error($exception->getMessage(), $exception->errorCode, $exception->status);
         }
 
-        $clientMeta = GeoFields::coordinateMeta($clientPoint);
-        $vendorMeta = GeoFields::coordinateMeta($vendorPoint);
+        try {
+            $clientPoint = GeoFields::resolveCoordinates($address);
+        } catch (ValidationException) {
+            $clientPoint = null;
+        }
+        $clientMeta = GeoFields::coordinateMeta($clientPoint ?? ['source' => 'manual', 'precision_m' => 0]);
 
         return Api::ok([
             'vendor_id' => $vendor->id,
-            'distance_km' => round($distance['distance_km'], 2),
-            'distance_method' => $distance['method'],
-            'distance_provider' => $distance['provider'],
-            'precision_low' => $clientMeta['precision_low'] || $vendorMeta['precision_low'],
-            'delivery_fee' => $pricing->feeForDistance($distance['distance_km']),
+            'zone_id' => $quote['zone']?->id,
+            'distance_km' => $quote['distance_km'] !== null ? round($quote['distance_km'], 2) : null,
+            'distance_method' => $quote['distance_method'],
+            'distance_provider' => $quote['distance_provider'],
+            'precision_low' => $clientMeta['precision_low'] || $quote['needs_pickup_pin'],
+            'needs_pickup_pin' => $quote['needs_pickup_pin'],
+            'delivery_fee' => $quote['delivery_fee'],
+            'price_basis' => $quote['price_basis'],
             'currency' => 'XOF',
-            'formula' => 'distance_pricing_rules',
+            'formula' => $quote['price_basis'] === 'distance' ? 'distance_pricing_rules' : 'zone_rate',
         ]);
     }
 }

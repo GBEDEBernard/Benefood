@@ -1,4 +1,5 @@
 import 'geo_reference.dart';
+import 'place_selection.dart';
 
 class Address {
   const Address({
@@ -13,6 +14,11 @@ class Address {
     this.city,
     this.area,
     this.geo,
+    this.place,
+    this.needsReview = false,
+    this.precisionLow = false,
+    this.precisionM,
+    this.coordinateSource,
     this.isDefault = false,
     this.createdAt,
     this.updatedAt,
@@ -29,11 +35,27 @@ class Address {
   final String? city;
   final String? area;
   final GeoReferenceSelection? geo;
+  final PlaceSelection? place;
+
+  /// Ancienne position non vérifiée : le serveur utilise alors le centre
+  /// officiel du lieu structuré et signale un « tarif estimé ».
+  final bool needsReview;
+  final bool precisionLow;
+  final double? precisionM;
+  final String? coordinateSource;
   final bool isDefault;
   final String? createdAt;
   final String? updatedAt;
 
   bool get hasCoordinates => latitude != null && longitude != null;
+
+  bool get hasPlaceReference => place?.hasReference ?? false;
+
+  /// Une adresse est facturable dès qu'un repère exact ou un lieu officiel
+  /// est disponible : le serveur résout alors le centre administratif.
+  bool get hasPosition => hasCoordinates || hasPlaceReference;
+
+  bool get isEstimated => needsReview || precisionLow;
 
   factory Address.fromJson(Map<String, dynamic> json) => Address(
         id: _s(json['id']),
@@ -47,6 +69,14 @@ class Address {
         city: json['city'] is String ? json['city'] as String : null,
         area: json['area'] is String ? json['area'] as String : null,
         geo: GeoReferenceSelection.fromApiPayload(json),
+        place: json['place'] is Map
+            ? PlaceSelection.fromJson(Map<String, dynamic>.from(json['place'] as Map))
+            : null,
+        needsReview: json['needs_review'] == true,
+        precisionLow: json['precision_low'] == true,
+        precisionM: _d(json['precision_m']),
+        coordinateSource:
+            json['coordinate_source'] is String ? json['coordinate_source'] as String : null,
         isDefault: json['is_default'] == true,
         createdAt: json['created_at'] is String ? json['created_at'] as String : null,
         updatedAt: json['updated_at'] is String ? json['updated_at'] as String : null,

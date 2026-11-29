@@ -99,6 +99,12 @@ class Vendor {
     return '$minutes-${minutes + 15} min';
   }
 
+  /// Point de retrait de la boutique : pin dédié ou pin principal.
+  /// Sans coordonnée, le tarif reste calculable par zone mais reste estimé.
+  bool get hasPickupPin =>
+      (pickupLatitude != null && pickupLongitude != null) ||
+      (latitude != null && longitude != null);
+
   /// Distance à l'utilisateur, ex. « 2,3 km » ou « 850 m ».
   String? get distanceLabel {
     final distance = distanceKm;

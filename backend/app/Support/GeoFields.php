@@ -422,6 +422,40 @@ final class GeoFields
     }
 
     /**
+     * Prépare une adresse (ou un point de collecte) pour la tarification.
+     *
+     * Une position héritée marquée « à revoir » n'est jamais supprimée : elle
+     * est simplement écartée du calcul au profit du centre officiel du lieu
+     * structuré. Le tarif reste calculable mais porte une précision faible,
+     * ce qui affiche « tarif estimé » côté client.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public static function forPricing(array $data): array
+    {
+        $place = is_array($data['place'] ?? null) ? $data['place'] : [];
+        $hasReference = ($place['quartier_id'] ?? null) !== null
+            || ($place['arrondissement_id'] ?? null) !== null
+            || ($place['commune_id'] ?? null) !== null;
+
+        if (! (bool) ($data['needs_review'] ?? false) || ! $hasReference) {
+            return $data;
+        }
+
+        $data['latitude'] = null;
+        $data['longitude'] = null;
+        $data['coordinate_source'] = ($place['quartier_id'] ?? null) !== null
+            ? 'quartier'
+            : (($place['arrondissement_id'] ?? null) !== null ? 'arrondissement' : 'commune');
+        $data['location_source'] = $data['coordinate_source'];
+        $data['gps_accuracy_m'] = null;
+        $data['precision_m'] = null;
+
+        return $data;
+    }
+
+    /**
      * Résout des coordonnées utilisables avec la priorité :
      * pin GPS/map confirmé > quartier > arrondissement > commune.
      *

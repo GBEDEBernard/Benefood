@@ -118,6 +118,52 @@ void main() {
     await expectLater(pending, throwsA(isA<LocationRequestCancelled>()));
   });
 
+  test('reverse : cache arrondi et annulation de la requête périmée', () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      return http.Response(
+        jsonEncode({
+          'data': {
+            'kind': 'division',
+            'id': 148,
+            'name': 'Godomey',
+            'components': {
+              'locality_id': 1293,
+              'locality': 'Godomey-Togoudo',
+              'precision_level': 'locality',
+            },
+          },
+        }),
+        200,
+        headers: headers,
+      );
+    });
+    final repository = LocationRepository(
+      api: MarketplaceApi(
+        ApiClient(
+          tokenStore: _NoopTokenStore(),
+          httpClient: client,
+          baseUrl: 'http://api.test',
+        ),
+      ),
+    );
+
+    final first = await repository.reverse(6.4014291, 2.3413266, country: 'BJ');
+    expect(first?.localityId, '1293');
+    expect(calls, 1);
+
+    // Un déplacement sub-métrique ne doit pas déclencher un nouvel appel.
+    await repository.reverse(6.40142914, 2.34132659, country: 'BJ');
+    expect(calls, 1);
+
+    final token = CancelToken();
+    final pending = repository.reverse(6.5, 2.5, token: token);
+    token.cancel();
+    await expectLater(pending, throwsA(isA<LocationRequestCancelled>()));
+    expect(calls, 1, reason: 'un jeton annulé ne part jamais sur le réseau');
+  });
+
   testWidgets('cache réinitialisé au démarrage en debug', (tester) async {
     var calls = 0;
     final client = MockClient((request) async {
