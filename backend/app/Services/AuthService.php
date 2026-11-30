@@ -8,9 +8,12 @@ use App\Exceptions\DomainException;
 use App\Models\Role;
 use App\Models\User;
 use App\Models\UserDevice;
+use App\Notifications\PasswordResetCode;
 use App\Support\Phone;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Inscription, connexion, gestion de session et codes OTP (J45, J49).
@@ -126,7 +129,7 @@ class AuthService
     {
         try {
             $payload = json_decode(Crypt::decryptString($challengeToken), true, 512, JSON_THROW_ON_ERROR);
-        } catch (\Throwable) {
+        } catch (Throwable) {
             throw new DomainException('auth.invalid_challenge', 'La session de connexion a expiré, reconnectez-vous.', 422);
         }
 
@@ -178,15 +181,15 @@ class AuthService
     {
         $login = trim($login);
 
-        $user = str_contains($login, '@')
-            ? User::where('email', $login)->first()
-            : User::where('phone', Phone::normalize($login))->first();
+        $user = $this->findUserByLogin($login);
 
         if ($user === null) {
             return ['sent' => false, 'code' => null];
         }
 
-        $code = $this->otp->generate($user->phone, OtpPurpose::PasswordReset);
+        $code = $this->otp->generate($user->id, OtpPurpose::PasswordReset);
+
+        $this->sendPasswordResetCode($user, $code);
 
         return [
             'sent' => true,
@@ -198,15 +201,13 @@ class AuthService
     {
         $login = trim($login);
 
-        $user = str_contains($login, '@')
-            ? User::where('email', $login)->first()
-            : User::where('phone', Phone::normalize($login))->first();
+        $user = $this->findUserByLogin($login);
 
         if ($user === null) {
             throw new DomainException('auth.invalid_code', 'Le code de réinitialisation est invalide ou expiré.', 422);
         }
 
-        $ok = $this->otp->verify($user->phone, OtpPurpose::PasswordReset, $code);
+        $ok = $this->otp->verify($user->id, OtpPurpose::PasswordReset, $code);
 
         if (! $ok) {
             throw new DomainException('auth.invalid_code', 'Le code de réinitialisation est invalide ou expiré.', 422);
@@ -214,6 +215,45 @@ class AuthService
 
         $user->update(['password' => $password]);
         $user->tokens()->delete();
+    }
+
+    private function findUserByLogin(string $login): ?User
+    {
+        return str_contains($login, '@')
+            ? User::where('email', $this->loginIdentifier($login))->first()
+            : User::where('phone', $this->loginIdentifier($login))->first();
+    }
+
+    private function loginIdentifier(string $login): string
+    {
+        return str_contains($login, '@')
+            ? mb_strtolower($login)
+            : Phone::normalize($login);
+    }
+
+    /**
+     * Envoie le code par e-mail. Un échec d'envoi est journalisé sans révéler
+     * l'existence du compte ni bloquer la réponse de l'API.
+     */
+    private function sendPasswordResetCode(User $user, string $code): void
+    {
+        if (! is_string($user->email) || $user->email === '') {
+            Log::warning('Password reset requested for an account without an email address.', [
+                'user_id' => $user->id,
+            ]);
+
+            return;
+        }
+
+        try {
+            $user->notify(new PasswordResetCode($code));
+        } catch (Throwable $exception) {
+            Log::error('Unable to send the password reset email.', [
+                'user_id' => $user->id,
+                'email' => $user->email,
+                'error' => $exception->getMessage(),
+            ]);
+        }
     }
 
     public function updateProfile(User $user, array $data): User

@@ -4,10 +4,12 @@ namespace Tests\Feature;
 
 use App\Models\OtpCode;
 use App\Models\User;
+use App\Notifications\PasswordResetCode;
 use App\Services\AuthService;
 use Database\Seeders\RolesAndPermissionsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Notification;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -97,9 +99,53 @@ class OtpAndPasswordResetTest extends TestCase
         $this->assertMatchesRegularExpression('/^\d{6}$/', $response->json('data.code'));
 
         $this->assertDatabaseHas('otp_codes', [
-            'identifier' => '+22997000044',
+            'identifier' => $user->id,
             'purpose' => 'password_reset',
         ]);
+    }
+
+    public function test_forgot_password_sends_the_code_by_email(): void
+    {
+        Notification::fake();
+
+        $user = User::factory()->create([
+            'phone' => '+22997000047',
+            'email' => 'awa47@mail.com',
+        ]);
+
+        $response = $this->postJson('/api/v1/auth/forgot-password', ['login' => 'awa47@mail.com'])
+            ->assertAccepted()
+            ->assertJsonPath('data.sent', true);
+
+        Notification::assertSentTo(
+            $user,
+            PasswordResetCode::class,
+            fn (PasswordResetCode $notification): bool => $notification->code === $response->json('data.code'),
+        );
+
+        $this->assertDatabaseHas('otp_codes', [
+            'identifier' => $user->id,
+            'purpose' => 'password_reset',
+        ]);
+    }
+
+    public function test_reset_password_works_with_an_email_login(): void
+    {
+        $user = User::factory()->create([
+            'phone' => '+22997000048',
+            'email' => 'awa48@mail.com',
+        ]);
+
+        $code = app(AuthService::class)->forgotPassword('awa48@mail.com')['code'];
+
+        $this->postJson('/api/v1/auth/reset-password', [
+            'login' => 'awa48@mail.com',
+            'code' => $code,
+            'password' => 'nouveau123',
+            'password_confirmation' => 'nouveau123',
+        ])->assertNoContent();
+
+        $this->assertTrue(Hash::check('nouveau123', $user->fresh()->password));
     }
 
     public function test_forgot_password_hides_existence_for_unknown_user(): void
