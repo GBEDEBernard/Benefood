@@ -92,7 +92,7 @@ class CheckoutController extends Controller
             'delivery_fee' => $quote['delivery_fee'],
             'price_basis' => $quote['price_basis'],
             'currency' => 'XOF',
-            'formula' => $quote['price_basis'] === 'distance' ? 'distance_pricing_rules' : 'zone_rate',
+            'formula' => 'distance_pricing_rules',
         ]);
     }
 }

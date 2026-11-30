@@ -19,9 +19,11 @@ use Throwable;
  * Tarification livraison (M5 — J72/J73).
  *
  * - J72 : résolution automatique de la zone depuis l'adresse client
- *   (quartier/secteur/distance/havensine selon `identification_mode`).
- * - J73 : calcul des frais de livraison avant validation de commande, avec
- *   surcharge vendeur prioritaire puis tarif par défaut de la zone.
+ *   (quartier/secteur/distance/havensine selon `identification_mode`) ;
+ *   la zone reste un contexte géographique, jamais une base tarifaire.
+ * - J73 : calcul des frais de livraison avant validation de commande,
+ *   exclusivement depuis la distance boutique → client et les paliers
+ *   configurés (`distance_pricing_rules`).
  */
 class DeliveryPricingService
 {
@@ -111,10 +113,11 @@ class DeliveryPricingService
      * la position du client (qui peut être une adresse de livraison différente
      * de la sienne).
      *
-     * La distance prime dès que les deux points sont connus, même si aucune
-     * zone ne correspond. Une zone ne sert que de repli tarifaire lorsque la
-     * distance n'est pas calculable ; les zones livreur ne bloquent jamais le
-     * checkout.
+     * Le tarif est toujours calculé depuis la distance entre le point de
+     * collecte du commerce et la position du client. La zone résolue est
+     * conservée comme contexte géographique (et pour les libellés), mais ne
+     * facture jamais le client : un point manquant de part ou d'autre est une
+     * erreur 422 explicite.
      *
      * @param  array<string, mixed>  $address
      * @return array{zone: ?DeliveryZone, rate: ?DeliveryRate, delivery_fee: int, distance_km: ?float, distance_method: ?string, distance_provider: ?string, distance_pricing_rule: ?array<string, mixed>, needs_pickup_pin: bool, price_basis: string}
@@ -127,61 +130,53 @@ class DeliveryPricingService
         $zone = $this->resolveZone($address);
         $rate = $zone !== null ? $this->rateForZone($zone, $vendor->id) : null;
 
-        $distance = null;
-        if ($clientPoint !== null && $vendorPoint !== null) {
-            $distance = $this->billableDistanceKm(
-                $vendorPoint['latitude'],
-                $vendorPoint['longitude'],
-                $clientPoint['latitude'],
-                $clientPoint['longitude'],
-            );
-        }
-        $distanceKm = $distance['distance_km'] ?? null;
-        $maxKm = max(0.0, (float) config('beninfood.delivery_pricing.max_delivery_km', 60));
-
-        if ($distanceKm !== null && $distanceKm > $maxKm) {
+        if ($clientPoint === null) {
             throw new DomainException(
-                'delivery.distance_too_far',
-                'Livraison impossible : la distance dépasse '.sprintf('%g', $maxKm).' km.',
+                'delivery.position_required',
+                'Position manquante : placez un repère sur la carte pour obtenir un tarif.',
                 422,
             );
         }
 
-        $minimumFee = app(PlatformPricingSettings::class)->get('order_minimum_fee');
-        $fallbackFee = app(PlatformPricingSettings::class)->get('order_default_fee');
-        $distanceRule = $distanceKm !== null ? $this->distanceRuleQuote($distanceKm) : null;
+        if ($vendorPoint === null) {
+            throw new DomainException(
+                'delivery.vendor_position_required',
+                "Le commerce n'a pas encore placé son point de retrait : livraison indisponible pour cette boutique.",
+                422,
+            );
+        }
+
+        $distance = $this->billableDistanceKm(
+            $vendorPoint['latitude'],
+            $vendorPoint['longitude'],
+            $clientPoint['latitude'],
+            $clientPoint['longitude'],
+        );
+        $distanceKm = $distance['distance_km'] ?? null;
 
         if ($distanceKm !== null) {
-            $deliveryFee = $distanceRule['fee'] ?? $this->feeForDistance($distanceKm);
-            $priceBasis = 'distance';
-        } elseif ($zone !== null) {
-            $deliveryFee = $rate !== null ? (int) $rate->price : $fallbackFee;
-            $priceBasis = 'zone';
-        } else {
-            if ($clientPoint === null) {
+            $maxKm = max(0.0, (float) config('beninfood.delivery_pricing.max_delivery_km', 60));
+
+            if ($distanceKm > $maxKm) {
                 throw new DomainException(
-                    'delivery.position_required',
-                    'Position manquante : placez un repère sur la carte pour obtenir un tarif.',
+                    'delivery.distance_too_far',
+                    'Livraison impossible : la distance dépasse '.sprintf('%g', $maxKm).' km.',
                     422,
                 );
             }
-
-            if ($vendorPoint === null) {
-                throw new DomainException(
-                    'delivery.vendor_position_required',
-                    "Le commerce n'a pas encore placé son point de retrait : livraison indisponible pour cette boutique.",
-                    422,
-                );
-            }
-
-            $deliveryFee = $fallbackFee;
-            $priceBasis = 'fallback';
         }
+
+        $settings = app(PlatformPricingSettings::class);
+        $distanceRule = $distanceKm !== null ? $this->distanceRuleQuote($distanceKm) : null;
+        $deliveryFee = $distanceKm !== null
+            ? $this->feeForDistance($distanceKm)
+            : $settings->get('order_default_fee');
+        $priceBasis = 'distance';
 
         return [
             'zone' => $zone,
             'rate' => $rate,
-            'delivery_fee' => max($minimumFee, $deliveryFee),
+            'delivery_fee' => (int) $deliveryFee,
             'distance_km' => $distanceKm,
             'distance_method' => $distance['method'] ?? null,
             'distance_provider' => $distance['provider'] ?? null,
@@ -192,16 +187,22 @@ class DeliveryPricingService
     }
 
     /**
-     * Position du commerce retenue pour le calcul : pin de retrait, pin
-     * principal, puis centre officiel du lieu structuré.
+     * Position du commerce retenue pour la tarification : pin de retrait
+     * explicite, sinon centre officiel du lieu structuré (`place_*`).
+     *
+     * Les coordonnées générales de la boutique (`latitude`/`longitude`)
+     * ne sont jamais utilisées comme origine tarifaire : elles peuvent venir
+     * d'un ancien seeder et ne représentent pas un point de retrait confirmé.
      *
      * @return array{latitude: float, longitude: float, source: string, precision_m: int, mock: bool, resolved_from: ?string}|null
      */
     public function vendorPoint(Vendor $vendor): ?array
     {
+        $hasPickupPin = $vendor->pickup_latitude !== null && $vendor->pickup_longitude !== null;
+
         $data = GeoFields::forPricing([
-            'latitude' => $vendor->pickup_latitude ?? $vendor->latitude,
-            'longitude' => $vendor->pickup_longitude ?? $vendor->longitude,
+            'latitude' => $hasPickupPin ? $vendor->pickup_latitude : null,
+            'longitude' => $hasPickupPin ? $vendor->pickup_longitude : null,
             'coordinate_source' => 'map',
             'needs_review' => (bool) $vendor->pickup_needs_review,
             'place' => GeoFields::placePayload($vendor),
@@ -216,8 +217,7 @@ class DeliveryPricingService
 
     public function vendorHasPickupPin(Vendor $vendor): bool
     {
-        return ($vendor->pickup_latitude !== null && $vendor->pickup_longitude !== null)
-            || ($vendor->latitude !== null && $vendor->longitude !== null);
+        return $vendor->pickup_latitude !== null && $vendor->pickup_longitude !== null;
     }
 
     /**
@@ -424,12 +424,12 @@ class DeliveryPricingService
             'identification_mode' => $zone?->identification_mode->value ?? 'distance',
             'rate_id' => $rate?->id,
             'vendor_id' => $rate?->vendor_id,
-            'price' => $rate?->price ?? (int) $quote['delivery_fee'],
+            'price' => (int) $quote['delivery_fee'],
             'is_vendor_specific' => $rate?->vendor_id !== null,
             'effective_from' => $rate?->effective_from?->toIso8601String(),
             'effective_to' => $rate?->effective_to?->toIso8601String(),
             'needs_pickup_pin' => (bool) ($quote['needs_pickup_pin'] ?? false),
-            'price_basis' => $quote['price_basis'] ?? ($zone !== null ? 'zone' : 'distance'),
+            'price_basis' => $quote['price_basis'] ?? 'distance',
             'delivery_fee' => (int) $quote['delivery_fee'],
             'distance_km' => ($quote['distance_km'] ?? null) !== null
                 ? round($quote['distance_km'], 2)

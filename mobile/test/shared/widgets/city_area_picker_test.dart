@@ -145,6 +145,7 @@ MarketplaceApi _apiWithReverse(
   double longitude = 2.40,
   String? locationSource,
   String kind = 'locality',
+  List<Map<String, dynamic>>? candidates,
 }) {
   final client = MockClient((request) async {
     final query = request.url.queryParameters;
@@ -223,6 +224,7 @@ MarketplaceApi _apiWithReverse(
         'location_source': ?locationSource,
         'components': {
           'country': 'Bénin',
+          'country_code': 'BJ',
           'country_id': 1,
           'department': 'Littoral',
           'department_id': 1,
@@ -231,6 +233,7 @@ MarketplaceApi _apiWithReverse(
           'arrondissement': 'Fidjrossè',
           'arrondissement_id': 100,
         },
+        'candidates': ?candidates,
       };
     } else {
       return http.Response(
@@ -741,6 +744,104 @@ void main() {
       expect(result.place?.communeId, '10');
       expect(result.geo?.source, 'gps');
       expect(city.text, contains('Cadjèhoun'));
+    });
+
+    testWidgets('reverse multi-candidats : le plus proche est présélectionné '
+        'et un autre peut être confirmé', (tester) async {
+      await _useTallView(tester);
+      final reverseCalls = <Map<String, dynamic>>[];
+      Map<String, dynamic> candidate(String id, String name) => {
+            'kind': 'locality',
+            'id': id,
+            'name': name,
+            'label': '$name, Fidjrossè, Cotonou',
+            'path': ['Bénin', 'Littoral', 'Cotonou', 'Fidjrossè', name],
+            'latitude': 6.361,
+            'longitude': 2.401,
+            'distance_m': id == '2002' ? 12 : 180,
+            'components': {
+              'country': 'Bénin',
+              'country_code': 'BJ',
+              'country_id': 1,
+              'department': 'Littoral',
+              'department_id': 1,
+              'commune': 'Cotonou',
+              'commune_id': 10,
+              'arrondissement': 'Fidjrossè',
+              'arrondissement_id': 100,
+              'quartier': name,
+              'quartier_id': id,
+            },
+          };
+
+      final marketplace = _apiWithReverse(
+        reverseCalls,
+        latitude: 6.361,
+        longitude: 2.401,
+        candidates: [
+          candidate('2002', 'Cadjèhoun-Gare Annexe'),
+          candidate('2003', 'Cadjèhoun-Gare'),
+        ],
+      );
+      CityAreaSelection? selection;
+
+      await tester.pumpWidget(
+        AppLocalizations(
+          languageCode: 'fr',
+          child: MaterialApp(
+            home: Scaffold(
+              body: CityAreaPickerField(
+                marketplace: marketplace,
+                cityController: TextEditingController(),
+                areaController: TextEditingController(),
+                includeGps: true,
+                onChanged: (value) => selection = value,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byType(InputDecorator));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Utiliser ma position actuelle'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Position à confirmer'), findsOneWidget);
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Cadjèhoun-Gare Annexe'),
+            )
+            .selected,
+        isTrue,
+        reason: 'le premier candidat (le plus proche) est présélectionné',
+      );
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Cadjèhoun-Gare'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Cadjèhoun-Gare'),
+            )
+            .selected,
+        isTrue,
+      );
+
+      await tester.tap(find.text('Confirmer'));
+      await tester.pumpAndSettle();
+      expect(find.text('Position à confirmer'), findsNothing);
+
+      await tester.ensureVisible(find.text('Valider ce lieu'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Valider ce lieu'));
+      await tester.pumpAndSettle();
+
+      final result = selection;
+      expect(result, isNotNull);
+      expect(result!.place?.quartierId, '2003');
+      expect(result.latitude, 6.36);
+      expect(result.longitude, 2.4);
     });
 
     testWidgets('précision faible : avertissement avec réessai / ajustement du pin', (

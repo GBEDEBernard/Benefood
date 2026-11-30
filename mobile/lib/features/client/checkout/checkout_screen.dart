@@ -489,7 +489,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                             const SizedBox(width: 8),
                             const Expanded(
                               child: Text(
-                                'Cette adresse n’a pas de position (repère GPS ou lieu officiel). Positionnez-la sur la carte avant de commander.',
+                                'Confirmez votre position pour calculer la livraison',
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   color: AppColors.orangeDark,
@@ -656,7 +656,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                             label: context.tr('Commission client'),
                             amount: _summary!.serviceFee,
                           ),
-                          if (_summary!.deliveryZoneName != null)
+                          if (_summary!.deliveryZoneName != null &&
+                              _summaryPayload?['price_basis']?.toString() !=
+                                  'distance')
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
                               child: Align(

@@ -213,6 +213,8 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
   DateTime? _pinRecordedAt;
   bool _pinIsMock = false;
   String? _pinWarning;
+  List<GeoPlace> _pinCandidates = const [];
+  bool _pinConfirmed = false;
   int _hierarchyGeneration = 0;
 
   @override
@@ -378,6 +380,8 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
       _pinPlace = null;
       _pinCountryCode = null;
       _pinWarning = null;
+      _pinCandidates = const [];
+      _pinConfirmed = false;
       _pinDragMode = false;
       _hierarchyGeneration++;
     });
@@ -409,6 +413,8 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
       _pinRecordedAt = null;
       _pinWarning = null;
       _pinPlace = null;
+      _pinCandidates = const [];
+      _pinConfirmed = false;
       _reversing = true;
       // Le sélecteur de hiérarchie est reconstruit : un choix de liste fait
       // avant le déplacement ne doit pas survivre au nouveau repère.
@@ -455,7 +461,7 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
       return;
     }
 
-    final countryCode =
+    final countryCode = place.components['country_code'] ??
         await _countryCode(place.components['country'] ?? 'Bénin') ??
         AppConfig.beninCountryCode;
     if (!mounted) {
@@ -463,9 +469,17 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
     }
     final mockFallback = isMockLocationSource(place.locationSource) ||
         place.isMocked == true;
+    // Le serveur renvoie les localités officielles voisines, déjà triées du
+    // plus proche au plus éloigné : la première est présélectionnée.
+    final candidates = place.candidates
+        .where((candidate) => (candidate.componentId('commune') ?? '').isNotEmpty)
+        .toList(growable: false);
+    final selected = candidates.isEmpty ? place : candidates.first;
     setState(() {
       _reversing = false;
-      _pinPlace = place;
+      _pinPlace = selected;
+      _pinCandidates = candidates;
+      _pinConfirmed = false;
       _pinCountryCode = countryCode;
       if (mockFallback) {
         _pinIsMock = true;
@@ -473,6 +487,36 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
       }
       _hierarchyGeneration++;
     });
+    _centerMapOn(_reverseCenter(selected));
+  }
+
+  LatLng? _reverseCenter(GeoPlace? place) {
+    final latitude = place?.latitude;
+    final longitude = place?.longitude;
+    if (latitude == null || longitude == null) {
+      return null;
+    }
+    return LatLng(latitude, longitude);
+  }
+
+  void _centerMapOn(LatLng? center) {
+    if (center == null || !mounted) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _mapController.move(center, 14);
+      }
+    });
+  }
+
+  void _selectReverseCandidate(GeoPlace candidate) {
+    setState(() {
+      _pinPlace = candidate;
+      _pinConfirmed = false;
+      _hierarchyGeneration++;
+    });
+    _centerMapOn(_reverseCenter(candidate));
   }
 
   void _discardPin(String message) {
@@ -489,6 +533,8 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
       _pinIsMock = false;
       _pinDragMode = false;
       _reversing = false;
+      _pinCandidates = const [];
+      _pinConfirmed = false;
       _pinWarning = message;
       _hierarchyGeneration++;
     });
@@ -576,6 +622,7 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
                 child: _PinMap(
                   controller: _mapController,
                   pin: _pin!,
+                  center: _reverseCenter(_pinPlace),
                   dragMode: _pinDragMode,
                   onPinMoved: _movePin,
                 ),
@@ -622,6 +669,60 @@ class _CityAreaPickerSheetState extends State<_CityAreaPickerSheet> {
                 ),
               ),
             ],
+            if (_pin != null &&
+                !_reversing &&
+                _pinPlace != null &&
+                !_pinConfirmed)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                child: Card(
+                  color: AppColors.orangeLight,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Position à confirmer',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.orangeDark,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final candidate in _pinCandidates.isEmpty
+                                ? [_pinPlace!]
+                                : _pinCandidates)
+                              ChoiceChip(
+                                label: Text(
+                                  candidate.name.isEmpty
+                                      ? candidate.display
+                                      : candidate.name,
+                                ),
+                                selected: candidate.id == _pinPlace?.id,
+                                onSelected: (_) =>
+                                    _selectReverseCandidate(candidate),
+                              ),
+                          ],
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: () =>
+                                setState(() => _pinConfirmed = true),
+                            child: Text(context.tr('Confirmer')),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             if (_pinWarning != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
@@ -724,10 +825,12 @@ class _PinMap extends StatelessWidget {
     required this.pin,
     required this.dragMode,
     required this.onPinMoved,
+    this.center,
   });
 
   final MapController controller;
   final GeoPoint pin;
+  final LatLng? center;
   final bool dragMode;
   final ValueChanged<LatLng> onPinMoved;
 
@@ -743,7 +846,7 @@ class _PinMap extends StatelessWidget {
             FlutterMap(
               mapController: controller,
               options: MapOptions(
-                initialCenter: pin.latLng,
+                initialCenter: center ?? pin.latLng,
                 initialZoom: 14,
                 onTap: (_, latLng) => onPinMoved(latLng),
                 onPositionChanged: (camera, hasGesture) {

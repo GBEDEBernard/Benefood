@@ -1,3 +1,4 @@
+import '../../core/config/app_config.dart';
 import 'geo_reference.dart';
 
 /// Lieu administratif complet renvoyé par le sélecteur réutilisable.
@@ -83,15 +84,15 @@ class PlaceSelection {
     }
 
     return PlaceSelection(
-      pays: pays,
+      pays: _countryCode(pays),
       paysNom: paysNom,
-      departementId: idAt('department'),
+      departementId: _id(idAt('department')),
       departementNom: nameAt('department'),
-      communeId: idAt('commune'),
+      communeId: _id(idAt('commune')),
       communeNom: nameAt('commune'),
-      arrondissementId: idAt('arrondissement'),
+      arrondissementId: _id(idAt('arrondissement')),
       arrondissementNom: nameAt('arrondissement'),
-      quartierId: locality?.id,
+      quartierId: _id(locality?.id),
       quartierNom: locality?.name,
       adresseComplement: adresseComplement,
     );
@@ -104,7 +105,10 @@ class PlaceSelection {
     String? paysNom,
     String adresseComplement = '',
   }) {
-    final country = paysCode ?? place.components['country_id'];
+    final country = paysCode ??
+        place.components['country_code'] ??
+        place.components['country_id'] ??
+        place.components['country'];
     final isLocality = place.isLocality;
 
     // Un géocodage inversé peut renvoyer une subdivision (`kind != locality`)
@@ -121,22 +125,22 @@ class PlaceSelection {
           ]);
 
     return PlaceSelection(
-      pays: (country ?? 'BJ').toUpperCase(),
+      pays: _countryCode(country),
       paysNom: paysNom ?? place.components['country'],
-      departementId: place.componentId('department'),
+      departementId: _id(place.componentId('department')),
       departementNom: place.components['department'],
-      communeId: place.componentId('commune'),
+      communeId: _id(place.componentId('commune')),
       communeNom: place.components['commune'],
-      arrondissementId: place.componentId('arrondissement'),
+      arrondissementId: _id(place.componentId('arrondissement')),
       arrondissementNom: place.components['arrondissement'],
-      quartierId: localityId,
+      quartierId: _id(localityId),
       quartierNom: localityName,
       adresseComplement: adresseComplement,
     );
   }
 
   factory PlaceSelection.fromJson(Map<String, dynamic> json) => PlaceSelection(
-    pays: (json['pays'] as String?) ?? (json['country_code'] as String?) ?? '',
+    pays: _countryCode(json['pays'] ?? json['country_code']),
     paysNom: json['pays_nom'] as String?,
     departementId: _id(json['departement_id']),
     departementNom: json['departement_nom'] as String?,
@@ -150,7 +154,7 @@ class PlaceSelection {
   );
 
   PlaceSelection copyWith({String? adresseComplement}) => PlaceSelection(
-    pays: pays,
+    pays: _countryCode(pays),
     paysNom: paysNom,
     departementId: departementId,
     departementNom: departementNom,
@@ -164,14 +168,14 @@ class PlaceSelection {
   );
 
   Map<String, dynamic> toJson() => {
-    'pays': pays,
-    'departement_id': departementId,
+    'pays': _countryCode(pays),
+    'departement_id': _id(departementId),
     'departement_nom': departementNom,
-    'commune_id': communeId,
+    'commune_id': _id(communeId),
     'commune_nom': communeNom,
-    'arrondissement_id': arrondissementId,
+    'arrondissement_id': _id(arrondissementId),
     'arrondissement_nom': arrondissementNom,
-    'quartier_id': quartierId,
+    'quartier_id': _id(quartierId),
     'quartier_nom': quartierNom,
     'adresse_complement': adresseComplement,
   };
@@ -185,6 +189,34 @@ String? _firstNonEmpty(List<String?> values) {
     }
   }
   return null;
+}
+
+/// Code ISO-2 toujours envoyé au backend. Le référentiel fournit parfois un
+/// ID numérique (`country_id`) ou un nom : aucun des deux n'est un code pays.
+String _countryCode(dynamic value) {
+  final raw = value?.toString().trim().toUpperCase() ?? '';
+  if (raw.isEmpty) {
+    return AppConfig.beninCountryCode;
+  }
+  final normalized = raw
+      .replaceAll('É', 'E')
+      .replaceAll('È', 'E')
+      .replaceAll('Ê', 'E')
+      .replaceAll('Ë', 'E')
+      .replaceAll('À', 'A')
+      .replaceAll('Â', 'A')
+      .replaceAll('Ä', 'A')
+      .replaceAll('Ç', 'C')
+      .replaceAll('Ù', 'U')
+      .replaceAll('Û', 'U')
+      .replaceAll('Ü', 'U');
+  if (normalized == 'BEN' || normalized == 'BENIN') {
+    return AppConfig.beninCountryCode;
+  }
+  if (RegExp(r'^[A-Z]{2}$').hasMatch(normalized)) {
+    return normalized;
+  }
+  return AppConfig.beninCountryCode;
 }
 
 String? _id(dynamic value) {

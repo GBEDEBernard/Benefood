@@ -173,4 +173,33 @@ class StructuredPlaceOnboardingTest extends TestCase
             ->assertJsonPath('data.vendor.place.quartier_nom', 'Agamandin')
             ->assertJsonPath('data.vendor.address', $data['place']['adresse_complement']);
     }
+
+    public function test_place_country_is_normalized_from_legacy_id_and_aliases(): void
+    {
+        $data = $this->seedAtlantiquePlace();
+
+        foreach ([(string) $data['references'][0]->id, 'BEN', 'Bénin', 'bj'] as $index => $country) {
+            $this->actingUser('+229970000'.(70 + $index));
+
+            $this->postJson('/api/v1/driver/me/onboarding', [
+                'vehicle' => 'Moto Bajaj',
+                'place' => [...$data['place'], 'pays' => $country],
+            ])->assertCreated()
+                ->assertJsonPath('data.place.pays', 'BJ')
+                ->assertJsonPath('data.place.pays_nom', 'Bénin');
+        }
+    }
+
+    public function test_unknown_place_country_is_rejected_with_a_french_message(): void
+    {
+        $this->actingUser('+22997000080');
+        $data = $this->seedAtlantiquePlace();
+
+        $this->postJson('/api/v1/driver/me/onboarding', [
+            'vehicle' => 'Moto Bajaj',
+            'place' => [...$data['place'], 'pays' => 'ZZ'],
+        ])->assertStatus(422)
+            ->assertJsonPath('errors.0.field', 'place.pays')
+            ->assertJsonPath('errors.0.message', 'Pays inconnu ou inactif. Utilisez un code ISO à deux lettres (ex. BJ).');
+    }
 }

@@ -137,6 +137,12 @@ class LocationRepository {
     String? country,
     CancelToken? token,
   }) {
+    // Un reverse annulé ne doit jamais ressortir du cache : le pin a déjà
+    // changé et un résultat périmé écraserait le lieu affiché.
+    if (token?.isCancelled ?? false) {
+      throw const LocationRequestCancelled();
+    }
+
     final key = 'reverse|${latitude.toStringAsFixed(5)}|'
         '${longitude.toStringAsFixed(5)}|${country ?? ''}';
 

@@ -132,6 +132,7 @@ final class GeocodingService
         }
 
         $locality = $this->nearestLocality($division, $latitude, $longitude);
+        $candidates = $this->nearbyLocalityCandidates($division, $latitude, $longitude);
         $label = $locality?->displayPath() ?? $division->displayPath();
         $pointLatitude = $locality?->latitude ?? $division->center_latitude ?? $latitude;
         $pointLongitude = $locality?->longitude ?? $division->center_longitude ?? $longitude;
@@ -162,6 +163,7 @@ final class GeocodingService
             'precision_level' => $precisionLevel,
             'precision_m' => (int) config('beninfood.geography.coordinate_precision_m.'.$precisionLevel, 5000),
             'components' => $this->components($division, $locality),
+            'candidates' => $candidates,
             'division' => $division->id,
             'locality' => $locality?->id,
             'place_id' => $locality?->code ?? $division->code,
@@ -215,6 +217,15 @@ final class GeocodingService
                 ? $this->providerReverse($provider, $coordinates['latitude'], $coordinates['longitude'], $countryCode)
                 : null,
         );
+
+        if ($result !== null) {
+            $components = is_array($result['components'] ?? null) ? $result['components'] : [];
+            if (! isset($components['country_code']) && $countryCode !== null) {
+                $components['country_code'] = strtoupper($countryCode);
+                $result['components'] = $components;
+            }
+            $result['candidates'] ??= [];
+        }
 
         return $result;
     }
@@ -305,6 +316,7 @@ final class GeocodingService
 
         $components = [
             'country' => $countryName,
+            'country_code' => $country?->code,
             'country_id' => $country?->id,
         ];
         foreach ($chain as $index => $node) {
@@ -385,6 +397,75 @@ final class GeocodingService
         $maxKm = max(0.0, (float) config('beninfood.geography.reverse_locality_max_km', 3));
 
         return $nearest[0]['distance'] <= $maxKm ? $nearest[0]['locality'] : null;
+    }
+
+    /**
+     * Localités officielles voisines du point, du plus proche au plus éloigné.
+     * Le seuil est volontairement resserré : au-delà, le reverse ne doit pas
+     * proposer un quartier qui n'est pas celui du pin.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function nearbyLocalityCandidates(GeoDivision $division, float $latitude, float $longitude): array
+    {
+        $maxMeters = max(0.0, (float) config('beninfood.geography.reverse_candidate_max_m', 300));
+        $limit = max(1, (int) config('beninfood.geography.reverse_candidate_limit', 5));
+
+        /** @var array<int, array{locality: GeoLocality, distance_m: int, distance: float}> $nearby */
+        $nearby = [];
+        foreach ($division->localities()->active()->get() as $locality) {
+            $distance = Geo::haversineKm($latitude, $longitude, $locality->latitude, $locality->longitude);
+            if ($distance === null) {
+                continue;
+            }
+
+            $distanceM = (int) round($distance * 1000);
+            if ($distanceM <= $maxMeters) {
+                $nearby[] = [
+                    'locality' => $locality,
+                    'distance_m' => $distanceM,
+                    'distance' => $distance,
+                ];
+            }
+        }
+
+        usort($nearby, static fn (array $left, array $right): int => $left['distance'] <=> $right['distance']);
+
+        return array_map(
+            fn (array $entry): array => $this->reverseLocalityCandidate($entry['locality'], $entry['distance_m']),
+            array_slice($nearby, 0, $limit),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function reverseLocalityCandidate(GeoLocality $locality, int $distanceM): array
+    {
+        $precisionLevel = 'quartier';
+
+        return [
+            'provider' => 'local',
+            'kind' => 'locality',
+            'id' => $locality->id,
+            'name' => $locality->name,
+            'label' => $locality->displayPath(),
+            'level' => 'locality',
+            'locality_kind' => $locality->kind,
+            'path' => [...($locality->division?->path() ?? []), $locality->name],
+            'latitude' => (float) $locality->latitude,
+            'longitude' => (float) $locality->longitude,
+            'distance_m' => $distanceM,
+            'precision_level' => $precisionLevel,
+            'precision_m' => (int) config('beninfood.geography.coordinate_precision_m.'.$precisionLevel, 300),
+            'components' => $this->components($locality->division, $locality),
+            'division' => $locality->division_id,
+            'locality' => $locality->id,
+            'place_id' => $locality->code,
+            'source' => $locality->source,
+            'source_url' => $locality->source_url,
+            'data_updated_at' => $locality->data_updated_at?->toDateString(),
+        ];
     }
 
     private function provider(): string

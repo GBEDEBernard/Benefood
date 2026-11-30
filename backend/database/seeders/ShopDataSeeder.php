@@ -14,6 +14,7 @@ use App\Models\Category;
 use App\Models\DeliveryRate;
 use App\Models\DeliveryZone;
 use App\Models\Favorite;
+use App\Models\GeoCountry;
 use App\Models\Order;
 use App\Models\Review;
 use App\Models\ReviewItem;
@@ -22,6 +23,7 @@ use App\Models\User;
 use App\Models\Vendor;
 use App\Services\CartService;
 use App\Services\OrderService;
+use App\Support\GeoFields;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -50,6 +52,21 @@ class ShopDataSeeder extends Seeder
             'address' => 'Cotonou, rue du stade de l’Amitié',
             'latitude' => 6.3603,
             'longitude' => 2.3943,
+            // Centre officiel IGN du lieu, utilisé comme point de retrait.
+            'place' => [
+                'pays' => 'BJ',
+                'pays_nom' => 'Bénin',
+                'departement_id' => 9,
+                'departement_nom' => 'Littoral',
+                'commune_id' => 88,
+                'commune_nom' => 'Cotonou',
+                'arrondissement_id' => 612,
+                'arrondissement_nom' => 'Cotonou 12',
+                'quartier_id' => 3533,
+                'quartier_nom' => 'Cadjèhoun-Agonga',
+            ],
+            'pickup_latitude' => 6.3585968,
+            'pickup_longitude' => 2.3957762,
         ],
         [
             'name' => 'Koffi Mensah',
@@ -62,6 +79,20 @@ class ShopDataSeeder extends Seeder
             'address' => 'Cotonou, carrefour Akpakpa',
             'latitude' => 6.3779,
             'longitude' => 2.4389,
+            'place' => [
+                'pays' => 'BJ',
+                'pays_nom' => 'Bénin',
+                'departement_id' => 9,
+                'departement_nom' => 'Littoral',
+                'commune_id' => 88,
+                'commune_nom' => 'Cotonou',
+                'arrondissement_id' => 600,
+                'arrondissement_nom' => 'Cotonou 3',
+                'quartier_id' => 1901,
+                'quartier_nom' => 'Kpankpan',
+            ],
+            'pickup_latitude' => 6.3771748,
+            'pickup_longitude' => 2.439282,
         ],
         [
             'name' => 'Rachida Alabi',
@@ -74,6 +105,20 @@ class ShopDataSeeder extends Seeder
             'address' => 'Cotonou, avenue Clozel',
             'latitude' => 6.3668,
             'longitude' => 2.4251,
+            'place' => [
+                'pays' => 'BJ',
+                'pays_nom' => 'Bénin',
+                'departement_id' => 9,
+                'departement_nom' => 'Littoral',
+                'commune_id' => 88,
+                'commune_nom' => 'Cotonou',
+                'arrondissement_id' => 607,
+                'arrondissement_nom' => 'Cotonou 7',
+                'quartier_id' => 1619,
+                'quartier_nom' => 'Gbènan',
+            ],
+            'pickup_latitude' => 6.3663796,
+            'pickup_longitude' => 2.4232107,
         ],
         [
             'name' => 'Alain Houngbédji',
@@ -86,6 +131,20 @@ class ShopDataSeeder extends Seeder
             'address' => 'Cotonou, boulevard de la Marina',
             'latitude' => 6.3488,
             'longitude' => 2.4231,
+            'place' => [
+                'pays' => 'BJ',
+                'pays_nom' => 'Bénin',
+                'departement_id' => 9,
+                'departement_nom' => 'Littoral',
+                'commune_id' => 88,
+                'commune_nom' => 'Cotonou',
+                'arrondissement_id' => 611,
+                'arrondissement_nom' => 'Cotonou 5',
+                'quartier_id' => 2448,
+                'quartier_nom' => 'Zongo-Ehuzu',
+            ],
+            'pickup_latitude' => 6.3526035,
+            'pickup_longitude' => 2.4240367,
         ],
     ];
 
@@ -98,6 +157,20 @@ class ShopDataSeeder extends Seeder
     private const DRIVER_ACCOUNTS = [
         ['name' => 'Rachid Orou', 'email' => 'rachid@shop.demo', 'phone' => '+22963000012', 'vehicle' => 'Moto Bajaj 150'],
         ['name' => 'Sylvain Kpoviessi', 'email' => 'sylvain@shop.demo', 'phone' => '+22963000013', 'vehicle' => 'Moto Djakarta'],
+    ];
+
+    /** Adresse des clients de démonstration : centre officiel de Gbènan. */
+    private const CLIENT_PLACE = [
+        'pays' => 'BJ',
+        'pays_nom' => 'Bénin',
+        'departement_id' => 9,
+        'departement_nom' => 'Littoral',
+        'commune_id' => 88,
+        'commune_nom' => 'Cotonou',
+        'arrondissement_id' => 607,
+        'arrondissement_nom' => 'Cotonou 7',
+        'quartier_id' => 1619,
+        'quartier_nom' => 'Gbènan',
     ];
 
     private const PASSWORD = 'password';
@@ -164,6 +237,10 @@ class ShopDataSeeder extends Seeder
 
     private function makeVendor(User $user, array $account, DeliveryZone $zone): Vendor
     {
+        $place = isset($account['place'])
+            ? GeoFields::normalizePlace($account['place'])
+            : null;
+
         $vendor = Vendor::create([
             'user_id' => $user->id,
             'business_name' => $account['business_name'],
@@ -177,9 +254,16 @@ class ShopDataSeeder extends Seeder
             'address' => $account['address'] ?? null,
             'latitude' => $account['latitude'] ?? null,
             'longitude' => $account['longitude'] ?? null,
+            'country_id' => GeoCountry::query()->where('code', 'BJ')->value('id'),
+            'division_id' => $place['arrondissement_id'] ?? null,
+            'locality_id' => $place['quartier_id'] ?? null,
+            'pickup_latitude' => $account['pickup_latitude'] ?? null,
+            'pickup_longitude' => $account['pickup_longitude'] ?? null,
+            'pickup_coordinate_source' => isset($account['pickup_latitude']) ? 'map' : null,
+            'pickup_precision_m' => isset($account['pickup_latitude']) ? 50 : null,
             'status' => VendorStatus::Active->value,
             'approved_at' => now()->subDays(10),
-        ]);
+        ] + ($place !== null ? GeoFields::placeColumns($place) : []));
 
         $vendor->settings()->create([
             'commission_exception_rate' => 8,
@@ -337,17 +421,24 @@ class ShopDataSeeder extends Seeder
 
     private function makeAddress(User $user, DeliveryZone $zone): Address
     {
+        $place = GeoFields::normalizePlace(self::CLIENT_PLACE);
+
         return Address::create([
             'user_id' => $user->id,
             'label' => 'Domicile',
             'zone_id' => $zone->id,
             'is_default' => true,
-            'full_address' => 'Cotonou, quartier Gbégamey, rue des Fleurs',
+            'full_address' => 'Cotonou, quartier Gbènan, rue des Fleurs',
             'area' => 'Cotonou Centre',
             'city' => 'Cotonou',
             'latitude' => 6.3668,
             'longitude' => 2.4251,
-        ]);
+            'country_id' => GeoCountry::query()->where('code', 'BJ')->value('id'),
+            'division_id' => $place['arrondissement_id'],
+            'locality_id' => $place['quartier_id'],
+            'coordinate_source' => 'map',
+            'precision_m' => 50,
+        ] + GeoFields::placeColumns($place));
     }
 
     private function makeDriver(array $account, Role $roleDriver): User

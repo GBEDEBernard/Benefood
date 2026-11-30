@@ -150,6 +150,54 @@ class GeoReferenceApiTest extends TestCase
             ->assertJsonPath('data.components.department_id', $this->littoral->id)
             ->assertJsonPath('data.components.arrondissement_id', $this->arrondissement->id)
             ->assertJsonPath('data.components.country_id', $this->country->id)
+            ->assertJsonPath('data.components.country_code', 'BJ')
             ->assertJsonPath('data.source', 'IGN Bénin');
+    }
+
+    public function test_reverse_exposes_nearest_official_candidates_first(): void
+    {
+        $nearest = GeoLocality::factory()->create([
+            'country_id' => $this->country->id,
+            'division_id' => $this->arrondissement->id,
+            'source_key' => 'near-cadjehoun',
+            'code' => 'near-cadjehoun',
+            'name' => 'Cadjèhoun-Gare Annexe',
+            'name_normalized' => Geo::normalizeName('Cadjèhoun-Gare Annexe'),
+            'kind' => 'quartier',
+            'latitude' => 6.36186,
+            'longitude' => 2.40416,
+        ]);
+        GeoLocality::factory()->create([
+            'country_id' => $this->country->id,
+            'division_id' => $this->arrondissement->id,
+            'source_key' => 'far-cadjehoun',
+            'code' => 'far-cadjehoun',
+            'name' => 'Cadjèhoun Éloigné',
+            'name_normalized' => Geo::normalizeName('Cadjèhoun Éloigné'),
+            'kind' => 'quartier',
+            'latitude' => 6.365,
+            'longitude' => 2.41,
+        ]);
+
+        $response = $this->postJson('/api/v1/geo/reverse', [
+            'latitude' => 6.36186,
+            'longitude' => 2.40416,
+            'country' => 'BJ',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.candidates.0.id', $nearest->id)
+            ->assertJsonPath('data.candidates.0.components.country_code', 'BJ')
+            ->assertJsonPath('data.candidates.1.id', $this->cadjehoun->id);
+        $this->assertCount(2, $response->json('data.candidates'));
+    }
+
+    public function test_search_matches_official_names_case_and_accent_insensitively(): void
+    {
+        $response = $this->getJson('/api/v1/geo/search?q=CADJEHOUN%20GARE&country=BJ');
+
+        $response->assertOk();
+        $this->assertTrue(collect($response->json('data'))
+            ->contains(fn (array $item): bool => $item['name'] === 'Cadjèhoun-Gare'));
     }
 }

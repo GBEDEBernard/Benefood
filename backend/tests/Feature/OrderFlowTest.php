@@ -49,6 +49,10 @@ class OrderFlowTest extends TestCase
 
     private function deliverySetup(Vendor $vendor): DeliveryZone
     {
+        $vendor->update([
+            'pickup_latitude' => 6.36,
+            'pickup_longitude' => 2.40,
+        ]);
         $zone = DeliveryZone::factory()->create(['name' => 'Cotonou Centre', 'city' => 'Cotonou']);
         DeliveryRate::factory()->create(['zone_id' => $zone->id, 'price' => 1500]);
 
@@ -78,6 +82,8 @@ class OrderFlowTest extends TestCase
         return Address::factory()->create([
             'user_id' => $user->id,
             'city' => 'Cotonou',
+            'latitude' => 6.37,
+            'longitude' => 2.41,
         ]);
     }
 
@@ -164,7 +170,7 @@ class OrderFlowTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.service_fee', 50)
             ->assertJsonPath('data.commission.rate', 10)
-            ->assertJsonPath('data.total', 2550);
+            ->assertJsonPath('data.total', 1550);
 
         $first = Order::where('reference', $this->placeOrder($client, $address))->firstOrFail();
 
@@ -190,18 +196,18 @@ class OrderFlowTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.service_fee', 0)
             ->assertJsonPath('data.commission.rate', 20)
-            ->assertJsonPath('data.total', 2500);
+            ->assertJsonPath('data.total', 1500);
 
         $second = Order::where('reference', $this->placeOrder($client, $address))->firstOrFail();
 
         $this->assertSame(50, $first->financials->service_fee);
         $this->assertSame(100, $first->financials->commission_amount);
-        $this->assertSame(2550, $first->total);
+        $this->assertSame(1550, $first->total);
 
         $this->assertSame(0, $second->financials->service_fee);
         $this->assertSame(0, $second->financials->delivery_commission_amount);
         $this->assertSame(200, $second->financials->commission_amount);
-        $this->assertSame(2500, $second->total);
+        $this->assertSame(1500, $second->total);
     }
 
     public function test_client_can_create_full_order_with_server_totals(): void
@@ -217,10 +223,10 @@ class OrderFlowTest extends TestCase
         $this->postJson('/api/v1/orders/summary', ['address_id' => $address->id])
             ->assertOk()
             ->assertJsonPath('data.subtotal', 1000)
-            ->assertJsonPath('data.delivery_fee', 1500)
+            ->assertJsonPath('data.delivery_fee', 500)
             // Commission client 5 % du sous-total produits uniquement.
             ->assertJsonPath('data.service_fee', 50)
-            ->assertJsonPath('data.total', 2550)
+            ->assertJsonPath('data.total', 1550)
             ->assertJsonPath('data.commission.rate', 10)
             ->assertJsonPath('data.commission.amount', 100)
             ->assertJsonPath('data.currency', 'XOF')
@@ -232,10 +238,10 @@ class OrderFlowTest extends TestCase
 
         $this->assertNotNull($order->reference);
         $this->assertSame(1000, $order->subtotal);
-        $this->assertSame(2550, $order->total);
+        $this->assertSame(1550, $order->total);
         $this->assertNotNull($order->address_snapshot);
         $this->assertSame('Sonner avant de livrer', $order->address_snapshot['notes']);
-        $this->assertSame(1500, $order->delivery_rate_snapshot['price']);
+        $this->assertSame(500, $order->delivery_rate_snapshot['price']);
         $this->assertSame('Cotonou Centre', $order->delivery_rate_snapshot['zone_name']);
 
         $this->assertDatabaseHas('order_items', [
@@ -252,12 +258,12 @@ class OrderFlowTest extends TestCase
             'commission_amount' => 100,
             'service_fee' => 50,
             'vendor_amount' => 900,
-            'delivery_commission_amount' => 300,
-            'delivery_partner_amount' => 1200,
-            'platform_amount' => 450,
-            'total_client' => 2550,
+            'delivery_commission_amount' => 100,
+            'delivery_partner_amount' => 400,
+            'platform_amount' => 250,
+            'total_client' => 1550,
         ]);
-        $this->assertDatabaseHas('payments', ['order_id' => $order->id, 'status' => 'initiated', 'amount' => 2550]);
+        $this->assertDatabaseHas('payments', ['order_id' => $order->id, 'status' => 'initiated', 'amount' => 1550]);
         $this->assertSame(8, $product->fresh()->stock_qty);
         $this->assertSame(CartStatus::Converted->value, $order->cart->fresh()->status->value);
 

@@ -354,6 +354,10 @@ return [
         // Rayon maximal entre un point GPS et le centre IGN d'une localité
         // pour que le géocodage inversé rattache cette localité au point.
         'reverse_locality_max_km' => (float) env('BENINFOOD_REVERSE_LOCALITY_MAX_KM', 3),
+        // Candidats officiels proposés à la confirmation : voisinage resserré,
+        // triés du plus proche au plus éloigné. Le premier est présélectionné.
+        'reverse_candidate_max_m' => (int) env('BENINFOOD_REVERSE_CANDIDATE_MAX_M', 300),
+        'reverse_candidate_limit' => (int) env('BENINFOOD_REVERSE_CANDIDATE_LIMIT', 5),
     ],
 
     /*

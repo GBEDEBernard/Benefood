@@ -56,9 +56,8 @@ class DeliveryQuoteController extends Controller
         $coordinateInput = array_merge($address, $place === null
             ? []
             : ['place' => $place, 'country_code' => $place['pays']]);
-        // Un devis par nom de zone ou par quartier reste valable sans pin :
-        // la résolution GPS n'est appelée que lorsqu'il y a quelque chose à
-        // résoudre.
+        // Le lieu officiel sélectionné peut fournir un centre de référence
+        // lorsqu'aucune coordonnée explicite n'a été envoyée par le client.
         try {
             $point = ($coordinateInput['latitude'] ?? null) !== null || $place !== null
                 ? GeoFields::resolveCoordinates($coordinateInput)
@@ -91,7 +90,7 @@ class DeliveryQuoteController extends Controller
             ],
             'rate' => [
                 'id' => $quote['rate']?->id,
-                'price' => $quote['rate']?->price ?? $quote['delivery_fee'],
+                'price' => $quote['delivery_fee'],
                 'is_vendor_specific' => $quote['rate']?->vendor_id !== null,
             ],
             'delivery_fee' => $quote['delivery_fee'],

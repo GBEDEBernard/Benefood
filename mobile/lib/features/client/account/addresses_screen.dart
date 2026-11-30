@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../../../core/config/app_config.dart';
 import '../../../core/data/location_repository.dart';
 import '../../../core/data/marketplace_api.dart';
 import '../../../core/errors/api_exception.dart';
@@ -41,10 +42,63 @@ Map<String, dynamic> _selectionMetadata(CityAreaSelection selection) {
 PlaceSelection _officialPlace(GeoPlace place, String complement) {
   return PlaceSelection.fromPlace(
     place,
-    paysCode: place.components['country_id'],
+    paysCode: place.components['country_code'] ?? AppConfig.beninCountryCode,
     paysNom: place.components['country'],
     adresseComplement: complement,
   );
+}
+
+/// Libellé lisible d'un champ d'erreur renvoyé par l'API.
+String _addressFieldLabel(String field) => switch (field) {
+      'place.pays' || 'pays' => 'Pays',
+      'place.departement_id' => 'Département',
+      'place.commune_id' => 'Commune',
+      'place.arrondissement_id' => 'Arrondissement',
+      'place.quartier_id' => 'Quartier',
+      'place.latitude' || 'latitude' => 'Latitude',
+      'place.longitude' || 'longitude' => 'Longitude',
+      'label' => 'Libellé',
+      'address' || 'full_address' || 'place.adresse_complement' => 'Adresse',
+      _ => 'Adresse',
+    };
+
+/// Convertit un message de validation (souvent anglais) en français, avec le
+/// champ concerné, sans jamais exposer le texte brut de Laravel.
+String _addressValidationMessage(String field, String raw) {
+  final label = _addressFieldLabel(field);
+  final lower = raw.toLowerCase();
+  if (lower.contains('2 characters') ||
+      lower.contains('iso') ||
+      lower.contains('pays inconnu')) {
+    return '$label : utilisez un code pays ISO à deux lettres (BJ).';
+  }
+  if (lower.contains('inconnu') ||
+      lower.contains('unknown') ||
+      lower.contains('invalid') ||
+      lower.contains('does not exist')) {
+    return '$label : valeur inconnue ou inactive.';
+  }
+  if (lower.contains('required')) {
+    return '$label est obligatoire.';
+  }
+  if (lower.contains('integer') || lower.contains('number')) {
+    return '$label doit être un nombre.';
+  }
+  return '$label : $raw';
+}
+
+String _saveErrorMessage(ApiException exception) {
+  if (exception.fieldErrors.isNotEmpty) {
+    return exception.fieldErrors.entries
+        .expand(
+          (entry) => entry.value.map(
+            (message) => _addressValidationMessage(entry.key, message),
+          ),
+        )
+        .take(3)
+        .join(' ');
+  }
+  return exception.message;
 }
 
 /// Ouvre le formulaire de création d'adresse (ville, quartier et point exact).
@@ -308,6 +362,7 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
   PlaceSelection? _place;
   String? _coordinateSource;
   double? _precisionM;
+  String? _saveError;
   CancelToken? _reverseToken;
 
   @override
@@ -408,7 +463,10 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
       );
       return;
     }
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
     try {
       final updated = await widget.marketplace.updateAddress(
         widget.address.id,
@@ -430,8 +488,10 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
       }
     } on ApiException catch (e) {
       if (mounted) {
-        setState(() => _saving = false);
-        showToast(context, e.message, isError: true);
+        setState(() {
+          _saving = false;
+          _saveError = _saveErrorMessage(e);
+        });
       }
     }
   }
@@ -474,9 +534,15 @@ class _AddressLocationSheetState extends State<_AddressLocationSheet> {
                 onChanged: (point) =>
                     _applyCoordinates(point.latitude, point.longitude),
               ),
+              if (_saveError != null) ...[
+                const SizedBox(height: 12),
+                _SaveErrorBanner(message: _saveError!),
+              ],
               const SizedBox(height: 16),
               AppButton(
-                label: context.tr('Enregistrer la position'),
+                label: _saving
+                    ? context.tr('Enregistrement...')
+                    : context.tr('Enregistrer la position'),
                 onPressed: _saving ? null : _save,
                 loading: _saving,
               ),
@@ -514,6 +580,7 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
   PlaceSelection? _place;
   String? _coordinateSource;
   double? _precisionM;
+  String? _saveError;
   CancelToken? _reverseToken;
 
   /// Valeurs pré-remplies par le géocodage : elles seules peuvent être
@@ -673,7 +740,10 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
       );
       return;
     }
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
     try {
       final address = await widget.marketplace.createAddress(
         label: _label.text.trim(),
@@ -694,8 +764,10 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
       }
     } on ApiException catch (e) {
       if (mounted) {
-        setState(() => _saving = false);
-        showToast(context, e.message, isError: true);
+        setState(() {
+          _saving = false;
+          _saveError = _saveErrorMessage(e);
+        });
       }
     }
   }
@@ -820,9 +892,15 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
                     hint: '+229…',
                     keyboardType: TextInputType.phone,
                   ),
+                  if (_saveError != null) ...[
+                    const SizedBox(height: 12),
+                    _SaveErrorBanner(message: _saveError!),
+                  ],
                   const SizedBox(height: 20),
                   AppButton(
-                    label: context.tr('Enregistrer'),
+                    label: _saving
+                        ? context.tr('Enregistrement...')
+                        : context.tr('Enregistrer'),
                     onPressed: _saving ? null : _save,
                     loading: _saving,
                   ),
@@ -831,6 +909,39 @@ class _AddAddressSheetState extends State<_AddAddressSheet> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Bandeau d'erreur visible dans le sheet, juste au-dessus du bouton.
+class _SaveErrorBanner extends StatelessWidget {
+  const _SaveErrorBanner({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.redLight,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.red.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.error_outline, size: 18, color: AppColors.red),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(fontSize: 12.5, color: AppColors.red),
+            ),
+          ),
+        ],
       ),
     );
   }

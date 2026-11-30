@@ -446,6 +446,7 @@ void main() {
       expect(
         backend.addressBodies.single['place'],
         isA<Map<String, dynamic>>()
+            .having((p) => p['pays'], 'pays', 'BJ')
             .having((p) => p['quartier_id'], 'quartier_id', '7')
             .having((p) => p['commune_id'], 'commune_id', '2'),
         reason: 'le lieu officiel du reverse accompagne la coordonnée',

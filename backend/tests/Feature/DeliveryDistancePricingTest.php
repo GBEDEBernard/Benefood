@@ -5,6 +5,9 @@ namespace Tests\Feature;
 use App\Enums\VendorStatus;
 use App\Models\DeliveryRate;
 use App\Models\DeliveryZone;
+use App\Models\GeoCountry;
+use App\Models\GeoDivision;
+use App\Models\GeoLocality;
 use App\Models\Vendor;
 use App\Services\DeliveryPricingService;
 use Database\Seeders\RolesAndPermissionsSeeder;
@@ -50,8 +53,8 @@ class DeliveryDistancePricingTest extends TestCase
     {
         $vendor = Vendor::factory()->create([
             'status' => VendorStatus::Active->value,
-            'latitude' => 6.3700,
-            'longitude' => 2.3900,
+            'pickup_latitude' => 6.3700,
+            'pickup_longitude' => 2.3900,
         ]);
 
         $zone = DeliveryZone::factory()->create(['name' => 'Cotonou Centre', 'city' => 'Cotonou']);
@@ -74,9 +77,13 @@ class DeliveryDistancePricingTest extends TestCase
             ->assertJsonPath('data.delivery_fee', 1000);
     }
 
-    public function test_quote_falls_back_to_zone_rate_when_vendor_has_no_coordinates(): void
+    public function test_quote_rejects_zone_pricing_when_vendor_has_no_pickup_pin_or_official_place(): void
     {
-        $vendor = Vendor::factory()->create(['status' => VendorStatus::Active->value]);
+        $vendor = Vendor::factory()->create([
+            'status' => VendorStatus::Active->value,
+            'latitude' => 6.3700,
+            'longitude' => 2.3900,
+        ]);
 
         $zone = DeliveryZone::factory()->create(['name' => 'Cotonou Centre', 'city' => 'Cotonou']);
         DeliveryRate::factory()->create(['zone_id' => $zone->id, 'price' => 1500]);
@@ -85,8 +92,40 @@ class DeliveryDistancePricingTest extends TestCase
             'vendor_id' => $vendor->id,
             'address' => ['city' => 'Cotonou', 'latitude' => 6.3880, 'longitude' => 2.3900],
         ]))
+            ->assertStatus(422)
+            ->assertJsonPath('errors.0.code', 'delivery.vendor_position_required');
+    }
+
+    public function test_quote_without_pickup_pin_uses_the_vendor_official_place_center(): void
+    {
+        config()->set('beninfood.delivery_pricing.road_distance_enabled', false);
+        $country = GeoCountry::factory()->create(['code' => 'BJ', 'name' => 'Bénin']);
+        $commune = GeoDivision::factory()->create([
+            'country_id' => $country->id,
+            'level' => 'commune',
+        ]);
+        $locality = GeoLocality::factory()->create([
+            'country_id' => $country->id,
+            'division_id' => $commune->id,
+            'latitude' => 6.3700,
+            'longitude' => 2.3900,
+        ]);
+        $vendor = Vendor::factory()->create([
+            'status' => VendorStatus::Active->value,
+            'latitude' => 9.0,
+            'longitude' => 2.0,
+            'place_country_code' => 'BJ',
+            'place_commune_id' => $commune->id,
+            'place_quartier_id' => $locality->id,
+        ]);
+
+        $this->postJson(route('api.v1.delivery.quote', [
+            'vendor_id' => $vendor->id,
+            'address' => ['city' => 'Cotonou', 'latitude' => 6.3710, 'longitude' => 2.3900],
+        ]))
             ->assertOk()
-            ->assertJsonPath('data.delivery_fee', 1500)
-            ->assertJsonPath('data.rate.price', 1500);
+            ->assertJsonPath('data.price_basis', 'distance')
+            ->assertJsonPath('data.needs_pickup_pin', true)
+            ->assertJsonPath('data.delivery_fee', app(DeliveryPricingService::class)->feeForDistance(0.12));
     }
 }

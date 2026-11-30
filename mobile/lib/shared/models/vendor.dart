@@ -1,4 +1,5 @@
 import 'geo_reference.dart';
+import 'place_selection.dart';
 
 enum VendorType {
   boutique('boutique', 'Boutique'),
@@ -34,6 +35,7 @@ class Vendor {
     this.area,
     this.address,
     this.geo,
+    this.place,
     this.pickupAddress,
     this.pickupLandmark,
     this.pickupLatitude,
@@ -67,6 +69,7 @@ class Vendor {
   final String? area;
   final String? address;
   final GeoReferenceSelection? geo;
+  final PlaceSelection? place;
   final String? pickupAddress;
   final String? pickupLandmark;
   final double? pickupLatitude;
@@ -99,11 +102,16 @@ class Vendor {
     return '$minutes-${minutes + 15} min';
   }
 
-  /// Point de retrait de la boutique : pin dédié ou pin principal.
-  /// Sans coordonnée, le tarif reste calculable par zone mais reste estimé.
+  /// Pin de retrait explicitement placé par le vendeur.
+  ///
+  /// Les coordonnées générales de la boutique ne sont pas un point de retrait
+  /// confirmé : elles ne peuvent pas servir d'origine tarifaire.
   bool get hasPickupPin =>
-      (pickupLatitude != null && pickupLongitude != null) ||
-      (latitude != null && longitude != null);
+      pickupLatitude != null && pickupLongitude != null;
+
+  /// Référence officielle utilisable pour estimer le point de retrait.
+  bool get hasPickupReference =>
+      hasPickupPin || (place?.hasReference ?? false);
 
   /// Distance à l'utilisateur, ex. « 2,3 km » ou « 850 m ».
   String? get distanceLabel {
@@ -130,6 +138,9 @@ class Vendor {
         area: json['area'] is String ? json['area'] as String : null,
         address: json['address'] is String ? json['address'] as String : null,
         geo: GeoReferenceSelection.fromApiPayload(json),
+        place: json['place'] is Map<String, dynamic>
+            ? PlaceSelection.fromJson(json['place'] as Map<String, dynamic>)
+            : null,
         pickupAddress: json['pickup_address'] is String ? json['pickup_address'] as String : null,
         pickupLandmark: json['pickup_landmark'] is String ? json['pickup_landmark'] as String : null,
         pickupLatitude: _d(json['pickup_latitude']),

@@ -35,7 +35,7 @@ Map<String, dynamic> _selectionMetadata(CityAreaSelection selection) {
 PlaceSelection _officialPlace(GeoPlace place, String complement) {
   return PlaceSelection.fromPlace(
     place,
-    paysCode: place.components['country_id'],
+    paysCode: place.components['country_code'],
     paysNom: place.components['country'],
     adresseComplement: complement,
   );
@@ -94,6 +94,12 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
   bool _shopAutoPlaced = false;
   bool _pickupAutoPlaced = false;
 
+  bool get _hasDeliveryReference =>
+      (widget.vendor.pickupLatitude != null &&
+          widget.vendor.pickupLongitude != null) ||
+      _pickupPinPlaced ||
+      (_place?.hasReference ?? false);
+
   @override
   void initState() {
     super.initState();
@@ -111,10 +117,14 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
     );
     _latitude = widget.vendor.latitude;
     _longitude = widget.vendor.longitude;
-    _pickupLatitude = widget.vendor.pickupLatitude ?? widget.vendor.latitude;
-    _pickupLongitude = widget.vendor.pickupLongitude ?? widget.vendor.longitude;
+    _pickupLatitude = widget.vendor.pickupLatitude;
+    _pickupLongitude = widget.vendor.pickupLongitude;
     _geo = widget.vendor.geo;
     _pickupGeo = widget.vendor.pickupGeo;
+    _place = widget.vendor.place;
+    if (_pickupLatitude == null || _pickupLongitude == null) {
+      _pickupPlace = widget.vendor.place;
+    }
     _coordinateSource = _geo?.source;
     _precisionM = _geo?.accuracyM;
     _pickupCoordinateSource = _pickupGeo?.source;
@@ -464,6 +474,35 @@ class _ShopAddressEditScreenState extends State<ShopAddressEditScreen> {
                       'Position approximative : centre du quartier. Touchez la carte pour la préciser.',
                     ),
                   const SizedBox(height: 26),
+                  if (!_hasDeliveryReference)
+                    Card(
+                      color: AppColors.orangeLight,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.storefront_outlined,
+                              size: 18,
+                              color: AppColors.orangeDark,
+                            ),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'Placez le pin de votre boutique pour activer la livraison',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.orangeDark,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   const _SectionTitle(
                     icon: Icons.local_shipping_outlined,
                     title: 'Adresse de retrait (livreurs)',

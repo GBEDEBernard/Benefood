@@ -194,6 +194,7 @@ class GeoPlace {
     this.precisionM,
     this.distanceM,
     this.isMocked,
+    this.candidates = const [],
   });
 
   final String kind;
@@ -225,6 +226,10 @@ class GeoPlace {
   final double? precisionM;
   final double? distanceM;
   final bool? isMocked;
+
+  /// Localités officielles voisines renvoyées par `/geo/reverse`, triées du
+  /// plus proche au plus éloigné. Le premier est présélectionné par le widget.
+  final List<GeoPlace> candidates;
 
   String get display => label ?? path.join(' › ');
 
@@ -269,6 +274,12 @@ class GeoPlace {
     precisionM: _d(json['precision_m'] ?? _componentOrValue(json, 'precision_m')),
     distanceM: _d(json['distance_m']),
     isMocked: _bool(json['is_mocked'] ?? _componentOrValue(json, 'is_mocked')),
+    candidates: (json['candidates'] is List)
+        ? (json['candidates'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(GeoPlace.fromJson)
+            .toList(growable: false)
+        : const [],
   );
 
   /// Référence à transmettre au backend lors d'une création/modification.

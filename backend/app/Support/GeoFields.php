@@ -70,15 +70,18 @@ final class GeoFields
     {
         return [
             'place' => ['sometimes', 'nullable', 'array'],
-            'place.pays' => ['required_with:place', 'string', 'size:2', 'exists:geo_countries,code'],
+            // Le code pays est normalisé par normalizePlace() avant toute
+            // résolution : `BJ`, `bj`, `BEN`, `Bénin` ou l'ID du référentiel
+            // sont acceptés, les autres valeurs restent refusées en 422.
+            'place.pays' => ['required_with:place', 'string', 'max:120'],
             'place.pays_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
-            'place.departement_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_divisions,id'],
+            'place.departement_id' => ['sometimes', 'nullable', 'numeric'],
             'place.departement_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
-            'place.commune_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_divisions,id'],
+            'place.commune_id' => ['sometimes', 'nullable', 'numeric'],
             'place.commune_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
-            'place.arrondissement_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_divisions,id'],
+            'place.arrondissement_id' => ['sometimes', 'nullable', 'numeric'],
             'place.arrondissement_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
-            'place.quartier_id' => ['sometimes', 'nullable', 'integer', 'exists:geo_localities,id'],
+            'place.quartier_id' => ['sometimes', 'nullable', 'numeric'],
             'place.quartier_nom' => ['sometimes', 'nullable', 'string', 'max:120'],
             'place.adresse_complement' => ['sometimes', 'nullable', 'string', 'max:500'],
             'place.latitude' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
@@ -259,6 +262,39 @@ final class GeoFields
     }
 
     /**
+     * Convertit un pays envoyé par le client en code ISO-2.
+     *
+     * Accepte `BJ`, `bj`, `BEN`, `Bénin`, `Benin` et l'ID numérique du pays
+     * Bénin du référentiel. Un code ISO-2 inconnu est renvoyé tel quel pour
+     * être refusé par normalizePlace() avec un message français.
+     */
+    public static function normalizeCountryCode(mixed $value): ?string
+    {
+        $raw = mb_strtoupper(trim((string) $value));
+
+        if ($raw === '') {
+            return null;
+        }
+
+        if (ctype_digit($raw)) {
+            $country = GeoCountry::query()->active()->find((int) $raw);
+
+            return $country?->code;
+        }
+
+        $normalized = strtr($raw, [
+            'À' => 'A', 'Â' => 'A', 'Ä' => 'A', 'É' => 'E', 'È' => 'E',
+            'Ê' => 'E', 'Ë' => 'E', 'Ç' => 'C', 'Ù' => 'U', 'Û' => 'U', 'Ü' => 'U',
+        ]);
+
+        if ($normalized === 'BEN' || $normalized === 'BENIN') {
+            return GeoCountry::query()->active()->where('code', 'BJ')->value('code') ?? 'BJ';
+        }
+
+        return $normalized;
+    }
+
+    /**
      * Contrôle la cohérence hiérarchique du lieu et remplace les noms envoyés
      * par le client par ceux du référentiel officiel.
      *
@@ -267,11 +303,13 @@ final class GeoFields
      */
     public static function normalizePlace(array $place): array
     {
-        $countryCode = strtoupper((string) ($place['pays'] ?? ''));
-        $country = GeoCountry::query()->active()->where('code', $countryCode)->first();
+        $countryCode = self::normalizeCountryCode($place['pays'] ?? null);
+        $country = $countryCode === null
+            ? null
+            : GeoCountry::query()->active()->where('code', $countryCode)->first();
 
         if ($country === null) {
-            throw self::error('place.pays', 'Pays inconnu ou inactif.');
+            throw self::error('place.pays', 'Pays inconnu ou inactif. Utilisez un code ISO à deux lettres (ex. BJ).');
         }
 
         $result = [
