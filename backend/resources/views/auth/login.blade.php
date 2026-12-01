@@ -178,6 +178,10 @@
                     <p class="card-subtitle">Accédez à votre tableau de bord Béninfood.</p>
                 </header>
 
+                @if (session('status'))
+                    <p class="reset-status" role="status">{{ session('status') }}</p>
+                @endif
+
                 <div class="social-auth" aria-label="Connexion avec un réseau social">
                     <p class="social-auth-label">Continuer avec</p>
                     <div class="social-auth-row">

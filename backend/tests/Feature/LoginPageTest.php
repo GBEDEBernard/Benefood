@@ -35,8 +35,8 @@ class LoginPageTest extends TestCase
             ->assertSee('data-password-toggle', false)
             ->assertSee('autocomplete="username"', false)
             ->assertSee('autocomplete="current-password"', false)
-            ->assertSee('Réinitialisation via l’administrateur', false)
-            ->assertDontSee('Mot de passe oublié');
+            ->assertSee('Mot de passe oublié ?')
+            ->assertSee('href="'.route('password.request').'"', false);
     }
 
     public function test_admin_can_login_and_is_redirected_to_the_dashboard(): void

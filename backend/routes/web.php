@@ -25,6 +25,7 @@ use App\Http\Controllers\Admin\UsersController;
 use App\Http\Controllers\Admin\VendorsController;
 use App\Http\Controllers\Api\HealthController;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\Auth\PasswordResetController;
 use App\Http\Controllers\Auth\SocialLoginController;
 use App\Models\User;
 use Illuminate\Support\Facades\Route;
@@ -49,6 +50,16 @@ Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
 
 Route::get('/auth/{provider}/redirect', [SocialLoginController::class, 'redirect'])->name('auth.social.redirect');
 Route::get('/auth/{provider}/callback', [SocialLoginController::class, 'callback'])->name('auth.social.callback');
+
+// --- Réinitialisation du mot de passe (back-office) ---
+Route::get('/mot-de-passe-oublie', [PasswordResetController::class, 'showRequest'])->name('password.request');
+Route::post('/mot-de-passe-oublie', [PasswordResetController::class, 'sendResetCode'])
+    ->middleware('throttle:6,1')
+    ->name('password.email');
+Route::get('/mot-de-passe-reinitialiser', [PasswordResetController::class, 'showReset'])->name('password.reset');
+Route::post('/mot-de-passe-reinitialiser', [PasswordResetController::class, 'reset'])
+    ->middleware('throttle:6,1')
+    ->name('password.update');
 
 // --- Back-office (auth required) ---
 Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): void {
